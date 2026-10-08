@@ -172,8 +172,9 @@ export class VerificationsComponent implements OnInit {
 
 
     onClickActionButton(row:ExtendedVerificationLookupResponse){
+        console.log('Clicked Action Button');
 
-        if (row.status_id == 1){
+        if (row.status_id == 1 || row.status_id == 3){
             this.openApprovalCodeDialog(row);
 
         }else if (row.status_id == 2) {
