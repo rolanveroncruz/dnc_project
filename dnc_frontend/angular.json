@@ -75,6 +75,9 @@
                 },
                 "serve": {
                     "builder": "@angular/build:dev-server",
+                    "options": {
+                        "port": 4321
+                    },
                     "configurations": {
                         "production": {
                             "buildTarget": "dnc_frontend:build:production"

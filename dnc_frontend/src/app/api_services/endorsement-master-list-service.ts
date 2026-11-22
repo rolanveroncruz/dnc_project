@@ -26,7 +26,7 @@ export interface EndorsementMasterListMemberResponse {
     is_active: boolean;
 }
 
-interface MasterListMemberResponse {
+export interface MasterListMemberResponse {
     id: number;
     master_list_id: number;
     account_number: string;
@@ -93,7 +93,7 @@ export class EndorsementMasterListService {
     }
 
     setMasterListMemberActive( masterListMemberId: number, isActive: boolean ): Observable<MasterListMemberResponse> {
-        return this.http.patch<MasterListMemberResponse>( `${this.baseUrl}/api/master_list_members/${masterListMemberId}/active`,
+        return this.http.patch<MasterListMemberResponse>( `${this.baseUrl}/api/endorsements/master_list_members/${masterListMemberId}/active`,
              { is_active: isActive }, { headers: this.authHeaders() } );
     }
 }

@@ -46,7 +46,7 @@
                         }
                     </div>
 
-                    <div class="table-wrapper" (click)="onTableClick($event, $index)">
+                    <div class="table-wrapper">
                         <app-generic-data-table
                             [data]="masterList.rows"
                             [columnDefs]="columnDefs"
@@ -54,6 +54,7 @@
                             [showHeaderFilters]="true"
                             [pageSize]="15"
                             [pageSizeOptions]="[5, 10, 15, 25, 50, 100]"
+                            (rowClicked)="onRowClicked($event, masterList)"
                         >
                         </app-generic-data-table>
                     </div>

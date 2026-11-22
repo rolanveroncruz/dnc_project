@@ -14,7 +14,7 @@
     @for (column of serviceColumns; track $index) {
         <div class="services-column">
             @for (service of column; track service.dental_service_id) {
-                <div class="service-row">
+                <div class="service-row" [class.service-exhausted]="isExhausted(service)">
                     <mat-checkbox
                         [checked]="isChecked(service.dental_service_id)"
                         [disabled]="isDisabled(service)"

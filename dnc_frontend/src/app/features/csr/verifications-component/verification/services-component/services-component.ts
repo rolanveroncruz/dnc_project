@@ -71,8 +71,18 @@ export class ServicesComponent {
         return (this.selectedQuantities()[serviceId] ?? 0) > 0;
     }
 
+    // True when no more of this service can be consumed (used count has reached the allowed count).
+    isExhausted(service: MemberServicesCountsSummary): boolean {
+        return !service.is_unlimited && service.counts_used >= service.counts_allowed;
+    }
+
+    // An exhausted service stays disabled even if it is somehow checked, except that a checked
+    // box is left enabled so the user can still uncheck it.
     isDisabled(service: MemberServicesCountsSummary): boolean {
-        return service.has_pending;
+        if (service.has_pending) {
+            return true;
+        }
+        return this.isExhausted(service) && !this.isChecked(service.dental_service_id);
     }
 
     labelFor(service: MemberServicesCountsSummary): string {
@@ -80,11 +90,12 @@ export class ServicesComponent {
             return `${service.dental_service_name} - pending verification last ${this.formatConflictDate(service.conflict_date)}`;
         }
 
-        return `${service.dental_service_name} (${service.counts_used}/${service.counts_allowed})`;
+        const allowed = service.is_unlimited ? '∞' : service.counts_allowed;
+        return `${service.dental_service_name} (${service.counts_used}/${allowed})`;
     }
 
     onToggle(service: MemberServicesCountsSummary, checked: boolean): void {
-        if (service.has_pending) {
+        if (service.has_pending || (checked && this.isExhausted(service))) {
             return;
         }
 
@@ -104,7 +115,11 @@ export class ServicesComponent {
         const next = { ...this.selectedQuantities() };
 
         this.services()
-            .filter(service => service.dental_service_type_id === 1 && !service.has_pending)
+            .filter(service =>
+                service.dental_service_type_id === 1 &&
+                !service.has_pending &&
+                !this.isExhausted(service)
+            )
             .forEach(service => {
                 next[service.dental_service_id] = 1;
             });
@@ -153,11 +168,22 @@ export class ServicesComponent {
         return service.verification_counts_allowed > 1;
     }
 
+    // Remaining count the user may still select, accounting for what has already been used.
+    private remainingCount(service: MemberServicesCountsSummary): number {
+        if (service.is_unlimited) {
+            return Number.POSITIVE_INFINITY;
+        }
+        return Math.max(service.counts_allowed - service.counts_used, 0);
+    }
+
+    private maxSelectable(service: MemberServicesCountsSummary): number {
+        return Math.min(service.verification_counts_allowed, this.remainingCount(service));
+    }
+
     canIncrement(service: MemberServicesCountsSummary): boolean {
         return (
             !service.has_pending &&
-            this.getQuantity(service.dental_service_id) < service.verification_counts_allowed &&
-            this.getQuantity(service.dental_service_id) < service.counts_allowed
+            this.getQuantity(service.dental_service_id) < this.maxSelectable(service)
         );
     }
     canDecrement(service: MemberServicesCountsSummary): boolean {
@@ -172,7 +198,7 @@ export class ServicesComponent {
         const serviceId = service.dental_service_id;
         const current = { ...this.selectedQuantities() };
         const currentQty = current[serviceId] ?? 0;
-        const maxQty = service.verification_counts_allowed;
+        const maxQty = this.maxSelectable(service);
 
         if (currentQty >= maxQty) {
             return;

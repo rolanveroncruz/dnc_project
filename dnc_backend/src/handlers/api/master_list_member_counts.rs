@@ -29,7 +29,6 @@ pub struct MemberUsedServiceCountResponse {
     pub count_used: i32,
 }
 
-
 /* =========================================================
 Rule helpers
 ========================================================= */
@@ -50,10 +49,12 @@ fn resolve_allowed_count(dental_service_type_id: i32, explicit_count: Option<i32
 
 /// Central place for deciding whether a verification counts as "used".
 ///
-/// Right now, this counts every verification row as used.
-/// Later, if only some status_id values should count, change only this function.
-fn verification_status_counts_as_used(_status_id: i32) -> bool {
-    true
+/// A verification is a reservation: it holds a service count from the moment it is made, so a
+/// member can't reserve the same service at several clinics and have the company pay for each.
+/// Every status therefore counts as used except Cancelled (0) and Expired (999), which release
+/// the reservation.
+fn verification_status_counts_as_used(status_id: i32) -> bool {
+    !matches!(status_id, 0 | 999)
 }
 /// Central place for deciding whether a verification counts as "pending conflict".
 ///
@@ -231,6 +232,7 @@ pub struct MemberServiceCountSummaryResponse {
     pub verification_limit: i32,
     pub counts_allowed: i32,
     pub counts_used: i32,
+    pub is_unlimited: bool,
     pub has_pending: bool,
     pub conflict_date: Option<Date>,
 }
@@ -252,18 +254,23 @@ async fn build_count_summary_for_member(
         .map(|row| (row.dental_service_id, row.count_used))
         .collect();
 
-    let service_type_map: HashMap<i32, i32> = dental_services.clone()
+    let service_type_map: HashMap<i32, i32> = dental_services
+        .clone()
         .into_iter()
         .map(|svc| (svc.id, svc.type_id))
         .collect();
 
-    let record_tooth_map: HashMap<i32, bool>=dental_services
+    let record_tooth_map: HashMap<i32, bool> = dental_services
         .iter()
         .map(|svc| (svc.id, svc.record_tooth))
         .collect();
-    let verification_limit_map:HashMap<i32,i32> = dental_services
+    let verification_limit_map: HashMap<i32, i32> = dental_services
         .iter()
         .map(|svc| (svc.id, svc.verification_limit))
+        .collect();
+    let is_unlimited_map: HashMap<i32, bool> = dental_services
+        .iter()
+        .map(|svc| (svc.id, svc.is_unlimited == Some(true)))
         .collect();
 
     let rows = allowed_rows
@@ -274,12 +281,21 @@ async fn build_count_summary_for_member(
                 .copied()
                 .unwrap_or(0);
 
-            match endorsement_type_id {
+            let type_ok = match endorsement_type_id {
                 1 => service_type_id == 1,
                 2 => service_type_id == 1 || service_type_id == 2,
                 3 => true,
                 _ => false,
-            }
+            };
+
+            // Only show services covered by the endorsement: an allowed count above 0, or an
+            // unlimited service (treated as a basic benefit).
+            let is_unlimited = is_unlimited_map
+                .get(&allowed.dental_service_id)
+                .copied()
+                .unwrap_or(false);
+
+            type_ok && (allowed.counts > 0 || is_unlimited)
         })
         .map(|allowed| MemberServiceCountSummaryResponse {
             dental_service_id: allowed.dental_service_id,
@@ -301,6 +317,10 @@ async fn build_count_summary_for_member(
                 .get(&allowed.dental_service_id)
                 .copied()
                 .unwrap_or(0),
+            is_unlimited: is_unlimited_map
+                .get(&allowed.dental_service_id)
+                .copied()
+                .unwrap_or(false),
             has_pending: pending_map.contains_key(&allowed.dental_service_id),
             conflict_date: pending_map.get(&allowed.dental_service_id).copied(),
         })
@@ -308,7 +328,6 @@ async fn build_count_summary_for_member(
 
     Ok(rows)
 }
-
 
 /* =========================================================
 Error helper

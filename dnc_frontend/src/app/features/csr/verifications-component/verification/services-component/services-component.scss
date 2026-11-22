@@ -17,3 +17,12 @@
     flex-direction: column;
     gap: 8px;
 }
+
+// Service has no remaining counts: gray out the label text.
+.service-exhausted {
+    color: rgba(0, 0, 0, 0.38);
+
+    ::ng-deep .mdc-label {
+        color: rgba(0, 0, 0, 0.38);
+    }
+}

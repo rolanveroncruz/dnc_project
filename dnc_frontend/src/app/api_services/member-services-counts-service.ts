@@ -13,6 +13,7 @@ export interface MemberServicesCountsRow {
     record_tooth: boolean,
     counts_allowed: number,
     counts_used: number,
+    is_unlimited: boolean,
     has_pending: boolean,
     conflict_date: Date | null,
 
