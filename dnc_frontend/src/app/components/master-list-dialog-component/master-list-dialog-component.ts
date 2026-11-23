@@ -4,8 +4,6 @@ import {
     SimpleChanges,
     ChangeDetectionStrategy,
     ChangeDetectorRef,
-    DestroyRef,
-    ElementRef,
     inject,
     OnInit, Output, EventEmitter,
 } from '@angular/core';
@@ -65,14 +63,10 @@ export class MasterListDialogComponent implements OnInit, OnChanges {
     private readonly masterListService = inject(EndorsementMasterListService);
     private readonly snackBar = inject(MatSnackBar);
     private readonly cdr = inject(ChangeDetectorRef);
-    private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-    private readonly destroyRef = inject(DestroyRef);
 
-    /** Emitted after a member has been successfully made inactive. */
+    /** Emitted after a member's active state has been successfully changed. */
     @Output() isActiveClicked = new EventEmitter<MasterListMemberActiveClickEvent>();
 
-    /** True when the most recent click inside a table landed in the Active column. */
-    private lastClickWasActiveCell = false;
     /** Member ids with an in-flight update, to prevent double submits. */
     private readonly pendingMemberIds = new Set<number>();
 
@@ -81,7 +75,7 @@ export class MasterListDialogComponent implements OnInit, OnChanges {
         {key: 'last_name', label: 'Last Name'},
         { key: 'first_name', label: 'First Name', },
         { key: 'middle_name', label: 'Middle Name', sortable: true, },
-        { key: 'is_active', label: 'Active', sortable: true, cellTemplateKey: 'check', },
+        { key: 'is_active', label: 'Active', sortable: true, cellTemplateKey: 'check', clickable: true, },
     ];
 
     protected readonly dialogRef =
@@ -89,14 +83,6 @@ export class MasterListDialogComponent implements OnInit, OnChanges {
             optional: true,
         });
 
-    constructor() {
-        // Capture phase runs before the check icon's stopPropagation() and the
-        // row's click handler, so we can tell which column was clicked.
-        const host = this.host.nativeElement;
-        const listener = (event: MouseEvent) => this.onTableClickCapture(event);
-        host.addEventListener('click', listener, true);
-        this.destroyRef.onDestroy(() => host.removeEventListener('click', listener, true));
-    }
 
     ngOnInit(): void {
         if (this.dialogData?.data) {
@@ -131,25 +117,24 @@ export class MasterListDialogComponent implements OnInit, OnChanges {
         this.dialogRef?.close();
     }
 
-    private onTableClickCapture(event: MouseEvent): void {
-        const target = event.target as HTMLElement | null;
-        const td = target?.closest('td');
-        this.lastClickWasActiveCell = !!td?.classList.contains('mat-column-is_active');
-    }
+    protected onCellClicked(
+        event: { row: MasterListDialogRow; column: TableColumn },
+        masterList: MasterListTabViewModel
+    ): void {
+        if (event.column.key !== 'is_active') return;
+        const row = event.row;
 
-    protected onRowClicked(row: MasterListDialogRow, masterList: MasterListTabViewModel): void {
-        if (!this.lastClickWasActiveCell) return;
-        this.lastClickWasActiveCell = false;
-
-        // Only deactivation is supported; already-inactive members are left alone.
-        if (!row.is_active) return;
         if (this.pendingMemberIds.has(row.id)) return;
 
+        // Toggle: active members become inactive, inactive members become active.
+        const makeActive = !row.is_active;
+        const stateLabel = makeActive ? 'active' : 'inactive';
+
         const name = `${row.last_name}, ${row.first_name} ${row.middle_name}`.trim();
-        if (!window.confirm(`Make ${name} (${row.account_number}) inactive?`)) return;
+        if (!window.confirm(`Make ${name} (${row.account_number}) ${stateLabel}?`)) return;
 
         this.pendingMemberIds.add(row.id);
-        this.masterListService.setMasterListMemberActive(row.id, false).subscribe({
+        this.masterListService.setMasterListMemberActive(row.id, makeActive).subscribe({
             next: (updated) => {
                 this.pendingMemberIds.delete(row.id);
                 this.applyActiveState(masterList, row.id, updated.is_active);
@@ -162,11 +147,11 @@ export class MasterListDialogComponent implements OnInit, OnChanges {
                     middle_name: row.middle_name,
                     is_active: updated.is_active,
                 });
-                this.snackBar.open(`${name} is now inactive.`, 'OK', { duration: 3000 });
+                this.snackBar.open(`${name} is now ${stateLabel}.`, 'OK', { duration: 3000 });
             },
             error: () => {
                 this.pendingMemberIds.delete(row.id);
-                this.snackBar.open('Failed to make member inactive.', 'OK', { duration: 5000 });
+                this.snackBar.open(`Failed to make member ${stateLabel}.`, 'OK', { duration: 5000 });
             },
         });
     }

@@ -47,6 +47,8 @@ export class GenericDataTableComponent<T extends object> implements AfterViewIni
   @Input() showHeaderFilters=true;
 
   @Output() rowClicked = new EventEmitter<T>();
+  /** Emitted when a cell in a column with `clickable: true` is clicked. */
+  @Output() cellClicked = new EventEmitter<{ row: T; column: TableColumn<T> }>();
   @Output() addClicked = new EventEmitter<void>();
   @Output() primaryActionClicked = new EventEmitter<T>();
   @Output() secondaryActionClicked = new EventEmitter<T>();
@@ -103,6 +105,10 @@ export class GenericDataTableComponent<T extends object> implements AfterViewIni
   onRowClicked(row: T) {
     console.log("Row clicked:", row);
     this.rowClicked.emit(row);
+  }
+  onCellClicked(row: T, column: TableColumn<T>) {
+    if (!column.clickable) return;
+    this.cellClicked.emit({ row, column });
   }
   onAddClicked() {
     this.addClicked.emit();

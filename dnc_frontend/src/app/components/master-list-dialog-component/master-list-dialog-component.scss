@@ -50,10 +50,7 @@
     box-sizing: border-box;
 }
 
-/* Make the active column feel clickable */
-.table-wrapper .mat-column-is_active {
-    cursor: pointer;
-}
+
 .table-wrapper {
     width: 100%;
     flex: 1 1 auto;
