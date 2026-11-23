@@ -71,7 +71,8 @@ export class Verification implements OnInit,OnDestroy {
 
         this.memberServicesCountsService.getMemberServicesCountsSummary(memberId).subscribe({
             next: (res) => {
-                this.memberServicesCountsSummary.set(res);
+                // Inactive members get no benefits, even if the response arrives after they were flagged.
+                this.memberServicesCountsSummary.set(this.selectedMemberIsInactive() ? [] : res);
                 this.loadingMemberServices.set(false);
             },
             error: (err) => {
@@ -177,6 +178,17 @@ export class Verification implements OnInit,OnDestroy {
 
     readonly selectedMasterListMemberId = signal<number | null>(null);
 
+    // True when the selected master list member is inactive. Inactive members get no benefits/services.
+    readonly selectedMemberIsInactive = signal(false);
+
+    onSelectedMemberInactiveChange(isInactive: boolean): void {
+        this.selectedMemberIsInactive.set(isInactive);
+        if (isInactive) {
+            this.memberServicesCountsSummary.set([]);
+            this.selectedDentalServiceIds.set([]);
+        }
+    }
+
     onMasterListMemberResolved(memberId: number|null):void{
         console.log("In onMasterListMemberResolved(), memberId:", memberId);
         this.selectedMasterListMemberId.set(memberId);
@@ -260,6 +272,7 @@ export class Verification implements OnInit,OnDestroy {
         this.selectedDentistId() !== null &&
         this.selectedDentalClinicId() !== null &&
         this.selectedMasterListMemberId() !== null &&
+        !this.selectedMemberIsInactive() &&
         this.selectedDentalServiceIds().length > 0 &&
         !this.saving() &&
         !this.saveCompleted()
@@ -275,6 +288,7 @@ export class Verification implements OnInit,OnDestroy {
             dentalClinicId===null ||
             memberId === null
             || serviceIds.length === 0
+            || this.selectedMemberIsInactive()
         ) {
             this.saveError.set('Please select a dentist, a member, and at least one service.');
             this.saveSuccessMessage.set(null);

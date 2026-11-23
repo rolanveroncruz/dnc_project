@@ -65,6 +65,8 @@ export class MasterListMemberComponent {
     readonly dentistId = input<number | null>(null);
     readonly selectedMasterListMemberId = input<number | null>(null);
     readonly selectedMasterListMemberIdChange = output<number | null>();
+    // Emits true when the resolved member is inactive (and false otherwise, including when no member is resolved).
+    readonly selectedMemberInactiveChange = output<boolean>();
 
 
     /***********************
@@ -153,6 +155,11 @@ export class MasterListMemberComponent {
         this.saveError.set('');
         this.infoMessage.set('');
 
+        const existingMemberIdForActive = this.resolvedMemberId();
+        const existingMember = existingMemberIdForActive === null
+            ? null
+            : this.members().find(m => m.master_list_member_id === existingMemberIdForActive) ?? null;
+
         const payload = {
             endorsement_id: endorsementId,
             account_number: accountNumber,
@@ -162,7 +169,8 @@ export class MasterListMemberComponent {
             mobile_number: this.normalizeOptional(this.mobileNumber.value),
             email_address: this.normalizeOptional(this.emailAddress.value),
             birth_date: this.normalizeOptional(this.birthDate.value),
-            is_active: true,
+            // Keep an existing member's active state; only brand-new members start active.
+            is_active: existingMember ? existingMember.master_list_member_is_active : true,
             last_edited_by: null,
         }
         const existingMemberId = this.resolvedMemberId();
@@ -286,6 +294,22 @@ export class MasterListMemberComponent {
     readonly members = signal<MasterListMemberLookupResponse[]>([]); // ✅ new
     readonly resolvedMemberId = signal<number | null>(null); // ✅ new
 
+    // True when the currently resolved (selected) member exists and is not active.
+    readonly selectedMemberIsInactive = computed(() => {
+        const id = this.resolvedMemberId();
+        if (id === null) {
+            return false;
+        }
+        const member = this.members().find(m => m.master_list_member_id === id);
+        return member ? !member.master_list_member_is_active : false;
+    });
+
+    // Label shown in the dropdown: inactive members get an "-inactive" suffix.
+    memberAccountLabel(member: MasterListMemberLookupResponse): string {
+        const accountNo = member.master_list_member_account_no ?? '';
+        return member.master_list_member_is_active ? accountNo : `${accountNo} -inactive`;
+    }
+
     readonly filteredMembers = computed(() => {
         const search = this.memberAccountSearchText().trim().toLowerCase();
         const items = [...this.members()].sort((a, b) =>
@@ -332,6 +356,10 @@ export class MasterListMemberComponent {
                 return;
             }
             this.loadEndorsementsForDentist(dentistId);
+        });
+        // Let the parent know whenever the selected member's inactive state changes.
+        effect(() => {
+            this.selectedMemberInactiveChange.emit(this.selectedMemberIsInactive());
         });
         this.lastName.valueChanges
             .pipe(takeUntilDestroyed(this.destroyRef))
@@ -396,6 +424,14 @@ export class MasterListMemberComponent {
 
                 // ✅ if the user is typing manually, this is no longer a resolved existing member
                 if (typeof value === 'string') {
+                    // ✅ ...unless the typed text exactly matches an existing member's account number,
+                    // in which case resolve that member just like picking it from the dropdown.
+                    const typedMatch = this.findExistingMemberByAccountNumber();
+                    if (typedMatch) {
+                        this.applyResolvedMember(typedMatch, false);
+                        return;
+                    }
+
                     this.resolvedMemberId.set(null);
                     this.selectedMasterListMemberIdChange.emit(null);
                     this.clearMemberFieldsOnly();
@@ -512,11 +548,20 @@ export class MasterListMemberComponent {
             return;
         }
 
+        this.applyResolvedMember(selected, true);
+    }
+
+    // Resolves an existing member: marks it as selected, notifies the parent, and fills in its details.
+    // When the user picked it from the dropdown we show the account number in the field; when it was
+    // matched from typed text we leave the field alone so we don't fight the user's typing.
+    private applyResolvedMember(selected: MasterListMemberLookupResponse, setAccountField: boolean): void {
         this.resolvedMemberId.set(selected.master_list_member_id);
         this.selectedMasterListMemberIdChange.emit(selected.master_list_member_id);
 
-        // ✅ show account number in the field
-        this.memberAccountSearch.setValue(selected.master_list_member_account_no ?? '', {emitEvent: false});
+        if (setAccountField) {
+            // ✅ show account number in the field
+            this.memberAccountSearch.setValue(selected.master_list_member_account_no ?? '', {emitEvent: false});
+        }
 
         // ✅ populate member details
         this.lastName.setValue(selected.master_list_member_last_name ?? '', {emitEvent: false});
@@ -527,7 +572,6 @@ export class MasterListMemberComponent {
         this.birthDate.setValue(selected.master_list_member_birth_date ?? '', {emitEvent: false});
 
         this.setMemberEditBaseline();
-
     }
 
 

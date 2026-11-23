@@ -68,7 +68,8 @@
         <app-master-list-member
             [dentistId]="selectedDentistId()"
             [selectedMasterListMemberId]="selectedMasterListMemberId()"
-            (selectedMasterListMemberIdChange)="onMasterListMemberResolved($event)">
+            (selectedMasterListMemberIdChange)="onMasterListMemberResolved($event)"
+            (selectedMemberInactiveChange)="onSelectedMemberInactiveChange($event)">
         </app-master-list-member>
 
         <p class="selected-member-id">
@@ -76,11 +77,15 @@
         </p>
     }
 
-    @if (loadingMemberServices()) {
+    @if (selectedMasterListMemberId() !== null && selectedMemberIsInactive()) {
+        <p class="save-error">This member is inactive. No benefits are available.</p>
+    }
+
+    @if (loadingMemberServices() && !selectedMemberIsInactive()) {
         <p>Loading services...</p>
     }
 
-    @if (selectedMasterListMemberId() !== null) {
+    @if (selectedMasterListMemberId() !== null && !selectedMemberIsInactive()) {
         <app-services
             [services]="memberServicesCountsSummary()"
             (checkedIdsChange)="onCheckedServiceIdsChange($event)">

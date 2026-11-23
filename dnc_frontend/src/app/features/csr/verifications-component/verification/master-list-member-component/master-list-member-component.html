@@ -79,7 +79,7 @@
                     />
                 </mat-form-field>
 
-                <mat-form-field appearance="outline">
+                <mat-form-field appearance="outline" [class.inactive-member-field]="selectedMemberIsInactive()">
                     <mat-label>Member Account No</mat-label>
                     <input
                         matInput
@@ -95,16 +95,19 @@
                         (optionSelected)="onMemberAccountSelected($event)">
                         @for (member of filteredMembers(); track member.master_list_member_id) {
                             <mat-option [value]="member.master_list_member_id">
-                                {{ member.master_list_member_account_no }}
+                                {{ memberAccountLabel(member) }}
                             </mat-option>
                         }
                     </mat-autocomplete>
+                    @if (selectedMemberIsInactive()) {
+                        <mat-hint class="inactive-member-hint">-inactive</mat-hint>
+                    }
                 </mat-form-field>
             </div>
 
             <!-- ✅ Row 2 -->
             <div class="form-row form-row-3">
-                <mat-form-field appearance="outline">
+                <mat-form-field appearance="outline" [class.inactive-member-field]="selectedMemberIsInactive()">
                     <mat-label>Member's Last Name</mat-label>
                     <input
                         matInput
@@ -113,7 +116,7 @@
                     />
                 </mat-form-field>
 
-                <mat-form-field appearance="outline">
+                <mat-form-field appearance="outline" [class.inactive-member-field]="selectedMemberIsInactive()">
                     <mat-label>Member's First Name</mat-label>
                     <input
                         matInput
@@ -122,7 +125,7 @@
                     />
                 </mat-form-field>
 
-                <mat-form-field appearance="outline">
+                <mat-form-field appearance="outline" [class.inactive-member-field]="selectedMemberIsInactive()">
                     <mat-label>Member's Middle Name</mat-label>
                     <input
                         matInput

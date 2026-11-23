@@ -20,6 +20,20 @@ mat-form-field {
     width: 100%;
 }
 
+// Inactive member: red outline on the account number and name fields.
+.inactive-member-field {
+    ::ng-deep .mdc-notched-outline__leading,
+    ::ng-deep .mdc-notched-outline__notch,
+    ::ng-deep .mdc-notched-outline__trailing {
+        border-color: #b3261e !important;
+        border-width: 2px;
+    }
+}
+
+.inactive-member-hint {
+    color: #b3261e;
+}
+
 .action-row {
     display: flex;
     gap: 12px;
