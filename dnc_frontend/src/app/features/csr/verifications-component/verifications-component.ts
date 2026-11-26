@@ -62,7 +62,7 @@ export class VerificationsComponent implements OnInit {
         {key: 'tooth_surface_names', label: 'Surface'},
         {key: 'status_name', label: 'Status'},
         {key: 'date_service_performed', label: 'Service Date', cellTemplateKey: 'date'},
-        {key: 'approval_string', label: 'Approval Details'},
+        {key: 'approval_string', label: 'Treatment Details'},
         { key: 'actions', label:'Actions', sortable: false, cellTemplateKey: 'actionsSmallFonts',
             actionButton: {
                 label: this.getRowLabel,
