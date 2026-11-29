@@ -1,33 +1,26 @@
-use axum::{extract::State, http::StatusCode, Json};
-use axum::extract::Path;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, FromQueryResult,
-              JoinType, QueryFilter, QueryOrder, QuerySelect, PaginatorTrait, RelationTrait, Set,
-              TransactionTrait,
-              Condition};
-use sea_orm::sea_query::{Expr,ExprTrait};
-use serde::{Serialize, Deserialize};
-use tracing::instrument;
-use chrono::{ Utc};
-use std::collections::HashMap;
+use crate::handlers::AuthUser;
 use crate::{
     AppState,
     entities::{
-        dental_service,
-        dentist,
-        dental_clinic,
-        endorsement,
-        master_list_member,
-        verification,
-        verification_status,
-        endorsement_counts,
-        high_end_verification_information,
-        tooth_surface,
+        dental_clinic, dental_service, dentist, endorsement, endorsement_counts,
+        high_end_verification_information, master_list_member, tooth_surface,
+        treatment_code_release_rules_exceptions, verification, verification_status,
         verification_tooth_surfaces,
     },
 };
-use crate::handlers::AuthUser;
+use axum::extract::Path;
+use axum::{Json, extract::State, http::StatusCode};
+use chrono::Utc;
 use sea_orm::prelude::{Date, Decimal};
-
+use sea_orm::sea_query::{Expr, ExprTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, FromQueryResult,
+    JoinType, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Set,
+    TransactionTrait,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use tracing::instrument;
 
 // region: get all verifications
 #[derive(Debug, Serialize)]
@@ -43,11 +36,11 @@ pub struct VerificationLookupResponse {
     pub master_list_member_name: String,
     pub dental_service_id: i32,
     pub dental_service_name: String,
-    pub dental_service_is_high_end:bool,
+    pub dental_service_is_high_end: bool,
     pub record_tooth: bool,
     pub record_surface: bool,
-    pub endorsement_id:i32,
-    pub endorsement_agreement_corp_number:Option<String>,
+    pub endorsement_id: i32,
+    pub endorsement_agreement_corp_number: Option<String>,
     pub status_id: i32,
     pub status_name: String,
     pub approval_code: Option<String>,
@@ -83,12 +76,12 @@ struct VerificationLookupRow {
 
     pub dental_service_id: i32,
     pub dental_service_name: String,
-    pub dental_service_is_high_end:bool,
+    pub dental_service_is_high_end: bool,
     pub record_tooth: bool,
     pub record_surface: bool,
 
-    pub endorsement_id:i32,
-    pub endorsement_agreement_corp_number:Option<String>,
+    pub endorsement_id: i32,
+    pub endorsement_agreement_corp_number: Option<String>,
 
     pub status_id: i32,
     pub status_name: String,
@@ -109,22 +102,14 @@ struct VerificationSurfaceNameRow {
     pub tooth_surface_name: String,
 }
 
-fn format_dentist_name(
-    last_name: &str,
-    given_name: &str,
-    middle_name: Option<&str>,
-) -> String {
+fn format_dentist_name(last_name: &str, given_name: &str, middle_name: Option<&str>) -> String {
     match middle_name {
         Some(m) if !m.trim().is_empty() => format!("{}, {} {}", last_name, given_name, m),
         _ => format!("{}, {}", last_name, given_name),
     }
 }
 
-fn format_member_name(
-    last_name: &str,
-    first_name: &str,
-    middle_name: &str,
-) -> String {
+fn format_member_name(last_name: &str, first_name: &str, middle_name: &str) -> String {
     if middle_name.trim().is_empty() {
         format!("{}, {}", last_name, first_name)
     } else {
@@ -137,10 +122,7 @@ pub async fn get_all_verifications(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<VerificationLookupResponse>>, StatusCode> {
     let rows: Vec<VerificationLookupRow> = verification::Entity::find()
-        .join(
-            JoinType::InnerJoin,
-            verification::Relation::Dentist.def(),
-        )
+        .join(JoinType::InnerJoin, verification::Relation::Dentist.def())
         .join(
             JoinType::InnerJoin,
             verification::Relation::DentalClinic.def(),
@@ -164,8 +146,9 @@ pub async fn get_all_verifications(
                 .to(verification_status::Column::IntCode)
                 .into(),
         )
-        .join(JoinType::LeftJoin,
-              verification::Relation::HighEndVerificationInformation.def(),
+        .join(
+            JoinType::LeftJoin,
+            verification::Relation::HighEndVerificationInformation.def(),
         )
         .select_only()
         .column_as(verification::Column::Id, "verification_id")
@@ -177,7 +160,10 @@ pub async fn get_all_verifications(
         .column_as(verification::Column::DentalClinicId, "dental_clinic_id")
         .column_as(dental_clinic::Column::Name, "dental_clinic_name")
         .column_as(verification::Column::MemberId, "master_list_member_id")
-        .column_as(master_list_member::Column::AccountNumber, "member_account_number")
+        .column_as(
+            master_list_member::Column::AccountNumber,
+            "member_account_number",
+        )
         .column_as(master_list_member::Column::LastName, "member_last_name")
         .column_as(master_list_member::Column::FirstName, "member_first_name")
         .column_as(master_list_member::Column::MiddleName, "member_middle_name")
@@ -185,25 +171,32 @@ pub async fn get_all_verifications(
         .column_as(dental_service::Column::Name, "dental_service_name")
         .expr_as(
             Expr::col(dental_service::Column::TypeId).eq(3),
-            "dental_service_is_high_end"
+            "dental_service_is_high_end",
         )
         .column_as(dental_service::Column::RecordTooth, "record_tooth")
         .column_as(dental_service::Column::RecordSurface, "record_surface")
         .column_as(master_list_member::Column::EndorsementId, "endorsement_id")
-        .column_as(endorsement::Column::AgreementCorpNumber, "endorsement_agreement_corp_number")
+        .column_as(
+            endorsement::Column::AgreementCorpNumber,
+            "endorsement_agreement_corp_number",
+        )
         .column_as(verification_status::Column::IntCode, "status_id")
         .column_as(verification_status::Column::Name, "status_name")
         .column_as(verification::Column::ApprovalCode, "approval_code")
         .column_as(verification::Column::ApprovedBy, "approved_by")
         .column_as(verification::Column::ApprovalDate, "approval_date")
-        .column_as(verification::Column::DateServicePerformed, "date_service_performed")
+        .column_as(
+            verification::Column::DateServicePerformed,
+            "date_service_performed",
+        )
         .column_as(verification::Column::ToothId, "tooth_id")
         .column_as(
             high_end_verification_information::Column::ApprovedCost,
             "approved_amount",
         )
-        .column_as(high_end_verification_information::Column::DentistNotes,
-                   "dentist_notes"
+        .column_as(
+            high_end_verification_information::Column::DentistNotes,
+            "dentist_notes",
         )
         .order_by_desc(verification::Column::DateCreated)
         .into_model::<VerificationLookupRow>()
@@ -211,10 +204,7 @@ pub async fn get_all_verifications(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let verification_ids: Vec<i32> = rows
-        .iter()
-        .map(|row| row.verification_id)
-        .collect();
+    let verification_ids: Vec<i32> = rows.iter().map(|row| row.verification_id).collect();
 
     let surface_rows: Vec<VerificationSurfaceNameRow> = if verification_ids.is_empty() {
         Vec::new()
@@ -260,9 +250,9 @@ pub async fn get_all_verifications(
     let response = rows
         .into_iter()
         .map(|row| {
-            let (approval_code, approved_by, approval_date) = if row.status_id==99 {
+            let (approval_code, approved_by, approval_date) = if row.status_id == 99 {
                 (row.approval_code, row.approved_by, row.approval_date)
-            } else{
+            } else {
                 (None, None, None)
             };
             let tooth_surface_names = surfaces_by_verification_id
@@ -312,8 +302,40 @@ pub async fn get_all_verifications(
 }
 // endregion: get all verifications
 
+/*
+=====================================================================================
+ OVERVIEW: HOW A VERIFICATION BECOMES AN APPROVAL CODE
+=====================================================================================
+ A "verification" is a request by a dentist's clinic to confirm that a member (patient)
+ may receive a dental service. The approval code is the proof that the service was
+ cleared. The lifecycle is:
+
+   1. create_verification()  -> a CSR opens a verification (no approval code yet).
+   2. get_approval_code_for_verification_id() -> the CSR fills in the Approval Code
+      Request dialog (service date, tooth, surfaces, comments) and asks for a code.
+      The release rules (R1..R6, see "Approval Code Release Check" below) decide
+      whether the code can be released.
+         - If a rule fails, nothing is saved and the dialog shows a reject message.
+         - If every rule passes, a code is generated and the verification is saved
+           as DONE (status_id = 99).
+   3. check_approval_code() -> anyone holding a code can ask the server whether it is
+      genuine and which verification it belongs to.
+
+ Verification status_id values used in this file:
+    0  = Cancelled
+    1  = Waiting for approval code (regular services)
+    2  = Waiting for files (high-end services; the clinic must upload an X-ray first)
+    99 = Done (an approval code has been released)
+
+ A verification counts as "released" when BOTH approval_code IS NOT NULL and
+ status_id = 99. Every rule below that counts or compares earlier verifications only
+ looks at released ones, so cancelled or still-waiting verifications never block anyone.
+=====================================================================================
+*/
 
 // region: Create Verification
+// The body a CSR sends to open a new verification. The dentist, member, service and clinic
+// must already exist. No approval code or service details are given at this stage.
 #[derive(Debug, Deserialize)]
 pub struct CreateVerificationRequest {
     pub dentist_id: i32,
@@ -337,6 +359,13 @@ pub struct CreateVerificationResponse {
     pub approval_code: Option<String>,
 }
 
+// create_verification() opens a new verification. It does NOT release an approval code;
+// approval_code, approved_by, approval_date and date_service_performed are all left empty
+// and are filled in later by get_approval_code_for_verification_id().
+//
+// The starting status depends on the kind of service:
+//   - type_id == 3 (the "High-End" service type): status 2, "Waiting for files".
+//   - anything else: status 1, "Waiting for approval code".
 #[instrument(skip(state), err(Debug))]
 pub async fn create_verification(
     State(state): State<AppState>,
@@ -348,15 +377,20 @@ pub async fn create_verification(
     // find the dental service record
     let dental_service = dental_service::Entity::find_by_id(payload.dental_service_id)
         .one(&state.db)
-    .await
+        .await
         .map_err(internal_error)?
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "Dental service not found".to_string()))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "Dental service not found".to_string(),
+            )
+        })?;
 
     let _dental_clinic = dental_clinic::Entity::find_by_id(payload.dental_clinic_id)
         .one(&state.db)
         .await
         .map_err(internal_error)?
-        .ok_or_else(||{
+        .ok_or_else(|| {
             (
                 StatusCode::BAD_REQUEST,
                 "Dental clinic not found".to_string(),
@@ -364,7 +398,7 @@ pub async fn create_verification(
         })?;
 
     // status_id=2 if dental_service.type_id==3, else 1
-    let status_id = if dental_service.type_id==3 {2} else {1};
+    let status_id = if dental_service.type_id == 3 { 2 } else { 1 };
 
     let new_verification = verification::ActiveModel {
         date_created: Set(now),
@@ -410,8 +444,10 @@ fn internal_error(err: DbErr) -> (StatusCode, String) {
 }
 // endregion: Create Verification
 
-
 // region:Cancel Verification
+// cancel_verification() marks a verification as Cancelled (status_id = 0).
+// It keeps the row, so a cancelled verification is never counted as a released approval
+// code by the release rules (they only count status_id = 99).
 #[instrument(skip(state), err(Debug))]
 pub async fn cancel_verification(
     State(state): State<AppState>,
@@ -437,31 +473,49 @@ pub async fn cancel_verification(
     let mut verification_active: verification::ActiveModel = verification.into();
     verification_active.status_id = Set(0);
 
-    let updated = verification_active
-        .update(&state.db)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to cancel verification: {e}"),
-            )
-        })?;
+    let updated = verification_active.update(&state.db).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to cancel verification: {e}"),
+        )
+    })?;
 
     Ok(Json(updated))
 }
 // endregion: Cancel Verification
 
-
 // region: Get Approval Code
 
+// What the Approval Code Request dialog sends. These are the details of the service as it
+// was actually performed, and the release rules are checked against them.
 #[derive(Debug, Deserialize)]
 pub struct GetApprovalCodeRequest {
+    // The day the dentist performed the service. Can be much earlier than today, because
+    // dentists sometimes report a service long after doing it.
     pub date_service_performed: Date,
+    // The tooth the service was done on (e.g. "11"). None for services that don't record a tooth.
     pub tooth_id: Option<String>,
+    // The option picked in the dialog's "Comments" dropdown (e.g. First Time, Root Fragment,
+    // Backjob). Used by R5, and to look up rule exceptions.
     pub tooth_service_type_id: Option<i32>,
+    // The tooth surfaces treated. Empty for services that don't record surfaces.
     pub tooth_surface_ids: Vec<i32>,
 }
 
+// What the dialog gets back. The request itself always succeeds (HTTP 200) when the
+// verification exists; reject_code tells you whether the code was released:
+//   0 = released, approval_code is filled in.
+//   anything else = rejected, reject_message explains why and approval_code is None
+//   (except code 7, which returns the code that was already released).
+//
+//   reject_code  meaning
+//        0       ok, code released
+//        3       R3 daily cap reached
+//        4       R4 another dentist already released the same service on the tooth/surface
+//        5       R5 same dentist already released the same service/tooth/surface/type
+//        6       R2 endorsement limit reached (the code number is 6, not 2)
+//        7       R1 a code was already released for this verification
+//        8       R6 the tooth was already extracted
 #[derive(Debug, Serialize)]
 pub struct GetApprovalCodeResponse {
     pub reject_code: i32,
@@ -471,75 +525,226 @@ pub struct GetApprovalCodeResponse {
 
 // region: Approval Code Release Check
 /*
-The following checks need to be performed:
-1. The number of service availments must be below the endorsement limit.
-1. If it's the same dentist and the same member, reject if there are already have 3 approval codes for the same service_performed_day.
-2. An approval code was already released for the member but from another dentist on that day.
-3. The same service on the same tooth id and same surface will be denied.
+Rules for releasing an approval code. R1 is checked by the handler itself before these run.
 
+  R1 (code 7) - An approval code was already released for this verification.
+  R2 (code 6) - The member's released count for the service must be below the endorsement limit.
+  R3 (code 3) - At most 3 released codes per dentist, member and service date.
+  R4 (code 4) - Same member, service, date, tooth and surface already released by ANOTHER dentist.
+  R5 (code 5) - Same member, service, date, tooth, surface and service type already released
+                by the SAME dentist.
+  R6 (code 8) - The tooth was already extracted. Blocks any service whose date_service_performed
+                is after the earliest released extraction date for that member and tooth.
+
+R4, R5 and R6 can be waived per service through the table
+treatment_code_release_rules_exceptions (dental_service_id, tooth_service_type_id, rule_code).
+A NULL tooth_service_type_id there means the exception applies for any service type.
+R1, R2 and R3 cannot be waived.
+
+Example exceptions currently in that table:
+  - Simple Tooth Extraction + "Root Fragment"  -> skips R4, R5, R6
+  - Permanent Fillings + "Backjob"              -> skips R4, R5
+  - Temporary Fillings (any comment)            -> skips R4, R5
+  - Recementation of Jacket Crown (any comment) -> skips R4, R5
+
+ORDER OF CHECKS (see check_approval_code_release): R1 (in the handler), then R2, R3, R4,
+R5, R6. The first rule that fails decides the reject message; later rules are not run.
+
+KEY TERMS
+  - "released": a verification with approval_code IS NOT NULL and status_id = 99.
+  - "the current verification": the one the CSR is requesting a code for. It is always
+    excluded from the comparisons (otherwise it would conflict with itself).
  */
+
+// The outcome of one rule. code == 0 means the rule passed; any other value is the
+// reject_code that is sent back to the dialog, together with the message to show.
 #[derive(Debug)]
 struct ValidationCheckResult {
     code: i32,
     message: &'static str,
 }
 impl ValidationCheckResult {
-    fn ok()->Self{
-        Self{
+    // A passing result.
+    fn ok() -> Self {
+        Self {
             code: 0,
             message: "ok",
         }
     }
 }
-// check_approval_code_release() checks if an approval code could be released. The checks are:
-// 1. The endorsement limit has not been reached.
-// 2. Only up to 3 approval codes can be released in the same date_service_performed day.
-// 3. No same tooth_id and surface if dentists are different.
+
+// The rule_code values stored in treatment_code_release_rules_exceptions. Only the rules
+// that can be waived have a constant here.
+const RULE_R4: &str = "R4";
+const RULE_R5: &str = "R5";
+const RULE_R6: &str = "R6";
+
+// Names of the dental services that count as a tooth extraction for R6.
+// Odontectomy (surgical extraction) is deliberately not listed. Add it here if the client
+// wants it to count.
+const EXTRACTION_SERVICE_NAMES: [&str; 1] = ["Simple Tooth Extraction"];
+
+// is_rule_exempt() returns true if treatment_code_release_rules_exceptions waives rule_code for
+// this dental service and tooth service type. An exception row with a NULL tooth_service_type_id
+// applies to every service type; otherwise it must equal the one being released.
+async fn is_rule_exempt(
+    db: &impl ConnectionTrait,
+    dental_service_id: i32,
+    tooth_service_type_id: Option<i32>,
+    rule_code: &str,
+) -> Result<bool, DbErr> {
+    let mut type_condition = Condition::any()
+        .add(treatment_code_release_rules_exceptions::Column::ToothServiceTypeId.is_null());
+    if let Some(type_id) = tooth_service_type_id {
+        type_condition = type_condition
+            .add(treatment_code_release_rules_exceptions::Column::ToothServiceTypeId.eq(type_id));
+    }
+
+    let count = treatment_code_release_rules_exceptions::Entity::find()
+        .filter(
+            treatment_code_release_rules_exceptions::Column::DentalServiceId.eq(dental_service_id),
+        )
+        .filter(treatment_code_release_rules_exceptions::Column::RuleCode.eq(rule_code))
+        .filter(type_condition)
+        .count(db)
+        .await?;
+
+    Ok(count > 0)
+}
+
+// check_approval_code_release() is the gatekeeper: it decides whether an approval code can
+// be released for this verification, given the service details the CSR entered.
+//
+// It returns the FIRST rule that fails, or ok if they all pass. It never writes anything;
+// saving the code is done afterwards by get_approval_code_for_verification_id().
+//
+// Order: R2, R3, R4, R5, R6. (R1 was already checked by the caller.)
+//   - R2 and R3 always apply.
+//   - R4, R5 and R6 are skipped for a service/comment combination that has an exception row
+//     (see is_rule_exempt). The exception is based on the verification's service and on the
+//     service type picked NOW in the dialog, not on earlier verifications.
 async fn check_approval_code_release(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     verification_id: i32,
     date_service_performed: Date,
     tooth_id: Option<String>,
     tooth_surface_ids: Vec<i32>,
     tooth_service_type_id: Option<i32>,
 ) -> Result<ValidationCheckResult, DbErr> {
-    let checks = [
-        check_service_allowed_by_endorsement_limit(db,
-        verification_id
-        ).await?,
+    let current_verification = verification::Entity::find_by_id(verification_id)
+        .one(db)
+        .await?
+        .ok_or_else(|| DbErr::Custom(format!("Verification {} not found", verification_id)))?;
 
-        check_other_released_approval_codes_for_same_date(
-            db,
-            verification_id,
-            date_service_performed,
-        ).await?,
+    // R2: has the member used up the number of times this service is allowed by their
+    // endorsement? Cannot be waived.
+    let result = check_service_allowed_by_endorsement_limit(db, verification_id).await?;
+    if result.code != 0 {
+        return Ok(result);
+    }
 
-        check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
+    // R3: has this dentist already released 3 codes for this member on this service date?
+    // Cannot be waived.
+    let result = check_other_released_approval_codes_for_same_date(
+        db,
+        verification_id,
+        date_service_performed,
+    )
+    .await?;
+    if result.code != 0 {
+        return Ok(result);
+    }
+
+    // Sort and de-duplicate the surfaces so that, for example, [3, 3, 1] is treated the same
+    // as [1, 3] by the checks below.
+    let mut tooth_surface_ids = tooth_surface_ids;
+    tooth_surface_ids.sort();
+    tooth_surface_ids.dedup();
+
+    // R4: another dentist already released the same service on the same tooth and surface.
+    if !is_rule_exempt(
+        db,
+        current_verification.dental_service_id,
+        tooth_service_type_id,
+        RULE_R4,
+    )
+    .await?
+    {
+        let result = check_no_same_service_on_tooth_and_surface_by_other_dentist(
             db,
-            verification_id,
+            &current_verification,
             date_service_performed,
-            tooth_id,
+            tooth_id.clone(),
+            tooth_surface_ids.clone(),
+        )
+        .await?;
+        if result.code != 0 {
+            return Ok(result);
+        }
+    }
+
+    // R5: the same dentist already released the same service, tooth, surface and service type.
+    if !is_rule_exempt(
+        db,
+        current_verification.dental_service_id,
+        tooth_service_type_id,
+        RULE_R5,
+    )
+    .await?
+    {
+        let result = check_no_same_service_on_tooth_and_surface_by_same_dentist(
+            db,
+            &current_verification,
+            date_service_performed,
+            tooth_id.clone(),
             tooth_surface_ids,
             tooth_service_type_id,
-        ) .await?,
-    ];
+        )
+        .await?;
+        if result.code != 0 {
+            return Ok(result);
+        }
+    }
 
-    for check in checks {
-        if check.code != 0 {
-            return Ok(check);
+    // R6: the tooth was already extracted.
+    if !is_rule_exempt(
+        db,
+        current_verification.dental_service_id,
+        tooth_service_type_id,
+        RULE_R6,
+    )
+    .await?
+    {
+        let result = check_tooth_not_already_extracted(
+            db,
+            &current_verification,
+            date_service_performed,
+            tooth_id,
+        )
+        .await?;
+        if result.code != 0 {
+            return Ok(result);
         }
     }
 
     Ok(ValidationCheckResult::ok())
 }
 
-// check_service_allowed_by_endorsement_limit() checks if the member can still avail of the service
-// given the limits set by the endorsement.
+// check_service_allowed_by_endorsement_limit() is rule R2 (reject code 6).
+// A member belongs to an endorsement (their company/plan), and the endorsement says how many
+// times each service may be availed (table endorsement_counts). This checks that the member
+// has not already used up that number.
+//
+//   - Services marked is_unlimited always pass.
+//   - If the endorsement has no count row for the service, the allowance is treated as 0,
+//     so the service is rejected.
+//   - Only released codes for the same member and service count as "used".
+//
+// Example: allowance 2, member already has 2 released codes for this service -> rejected.
 async fn check_service_allowed_by_endorsement_limit(
-    db: &DatabaseConnection,
-    verification_id: i32
-)->Result<ValidationCheckResult, DbErr> {
-
+    db: &impl ConnectionTrait,
+    verification_id: i32,
+) -> Result<ValidationCheckResult, DbErr> {
     // ---1 retrieve current_verification from verification_id
     let current_verification = verification::Entity::find_by_id(verification_id)
         .one(db)
@@ -578,8 +783,7 @@ async fn check_service_allowed_by_endorsement_limit(
     let allowed_count = endorsement_counts::Entity::find()
         .filter(endorsement_counts::Column::EndorsementId.eq(member.endorsement_id))
         .filter(
-            endorsement_counts::Column::DentalServicesId
-                .eq(current_verification.dental_service_id),
+            endorsement_counts::Column::DentalServicesId.eq(current_verification.dental_service_id),
         )
         .one(db)
         .await?
@@ -590,9 +794,7 @@ async fn check_service_allowed_by_endorsement_limit(
     let released_count = verification::Entity::find()
         .filter(verification::Column::Id.ne(verification_id))
         .filter(verification::Column::MemberId.eq(current_verification.member_id))
-        .filter(
-            verification::Column::DentalServiceId.eq(current_verification.dental_service_id),
-        )
+        .filter(verification::Column::DentalServiceId.eq(current_verification.dental_service_id))
         .filter(verification::Column::ApprovalCode.is_not_null())
         .filter(verification::Column::StatusId.eq(99))
         .count(db)
@@ -609,10 +811,13 @@ async fn check_service_allowed_by_endorsement_limit(
     Ok(ValidationCheckResult::ok())
 }
 
-// check_other_released_approval_codes_for_same_date() checks that only up to 3 approval codes
-// can be given to a dentist for a patient in one day.
+// check_other_released_approval_codes_for_same_date() is rule R3 (reject code 3).
+// A dentist can be given at most 3 approval codes for the same member on the same service
+// date, whatever the services are. It counts the released codes already given to this dentist
+// for this member on that date; if there are already 3, a 4th is rejected.
+// Cannot be waived.
 async fn check_other_released_approval_codes_for_same_date(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     verification_id: i32,
     date_service_performed: Date,
 ) -> Result<ValidationCheckResult, DbErr> {
@@ -621,7 +826,7 @@ async fn check_other_released_approval_codes_for_same_date(
         .await?
         .ok_or_else(|| DbErr::Custom(format!("Verification {} not found", verification_id)))?;
 
-        let count = verification::Entity::find()
+    let count = verification::Entity::find()
         .filter(verification::Column::Id.ne(verification_id))
         .filter(verification::Column::DentistId.eq(current_verification.dentist_id))
         .filter(verification::Column::MemberId.eq(current_verification.member_id))
@@ -630,62 +835,74 @@ async fn check_other_released_approval_codes_for_same_date(
         .filter(verification::Column::StatusId.eq(99))
         .count(db)
         .await?;
-        tracing::info!("DentistId:{} MemberID:{} Date:{} have {} occurrences.",
-            current_verification.dental_service_id, current_verification.member_id, date_service_performed,count);
+    tracing::info!(
+        "DentistId:{} MemberID:{} Date:{} have {} occurrences.",
+        current_verification.dental_service_id,
+        current_verification.member_id,
+        date_service_performed,
+        count
+    );
 
-        if count >= 3 {
-            return Ok(ValidationCheckResult {
-                code: 3,
-                message: "approval code release limit exceeded for this dentist, member, and service date",
-            });
-        }
+    if count >= 3 {
+        return Ok(ValidationCheckResult {
+            code: 3,
+            message: "approval code release limit exceeded for this dentist, member, and service date",
+        });
+    }
 
-        Ok(ValidationCheckResult::ok())
+    Ok(ValidationCheckResult::ok())
 }
 
-// check_no_same_dental_service_on_tooth_id_and_surface_and_service_type()
-// disallows having the same service on the same tooth and surface if dentists are different.
-// But the same dentist is allowed if the service_types are different.
-async fn check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
-    db: &DatabaseConnection,
-    verification_id: i32,
+// same_service_released_condition() builds the condition shared by R4 and R5:
+// verifications other than the current one, for the same member and service, on the SAME
+// date_service_performed and the same tooth, that already have a released approval code.
+//
+// Tooth matching is exact: if no tooth is given, it only matches earlier verifications that
+// also have no tooth. The two rules then add their own conditions on top (which dentist,
+// which service type, and which surfaces).
+fn same_service_released_condition(
+    current_verification: &verification::Model,
     date_service_performed: Date,
-    tooth_id: Option<String>,
-    tooth_surface_ids: Vec<i32>,
-    tooth_service_type_id: Option<i32>,
-)->Result<ValidationCheckResult, DbErr> {
-
-
-    //--- 1. Retrieve the verification record defined by the verification_id.
-    let current_verification = verification::Entity::find_by_id(verification_id)
-        .one(db)
-        .await?
-        .ok_or_else(|| DbErr::Custom(format!("Verification {} not found", verification_id)))?;
-
-    //---2. Create a condition of two verifications different from the one in question,
-    // but the same member, same service, SAME DATE service performed, and an approval code is present.
-    let mut base_condition = Condition::all()
-        .add(verification::Column::Id.ne(verification_id))
+    tooth_id: &Option<String>,
+) -> Condition {
+    let condition = Condition::all()
+        .add(verification::Column::Id.ne(current_verification.id))
         .add(verification::Column::MemberId.eq(current_verification.member_id))
         .add(verification::Column::DentalServiceId.eq(current_verification.dental_service_id))
         .add(verification::Column::DateServicePerformed.eq(date_service_performed))
         .add(verification::Column::ApprovalCode.is_not_null())
         .add(verification::Column::StatusId.eq(99));
 
-    // ---2a1 if a tooth_id is present, add the condition of same tooth-id,
-    base_condition = match tooth_id {
-        Some(ref v) => base_condition.add(verification::Column::ToothId.eq(v.clone())),
-        None => base_condition.add(verification::Column::ToothId.is_null()),
-    };
+    match tooth_id {
+        Some(v) => condition.add(verification::Column::ToothId.eq(v.clone())),
+        None => condition.add(verification::Column::ToothId.is_null()),
+    }
+}
 
-    // Add: Normalize the surface IDs so duplicates do not affect checks/inserts
-    let mut tooth_surface_ids = tooth_surface_ids;
-    tooth_surface_ids.sort();
-    tooth_surface_ids.dedup();
+// check_no_same_service_on_tooth_and_surface_by_other_dentist() is rule R4 (reject code 4).
+// It disallows the same service on the same tooth and surface on the same day if another
+// dentist already has a released approval code for it. In plain terms: two different dentists
+// can't both be approved for the same work on the same tooth of the same patient on one day.
+//
+// How surfaces are compared:
+//   - Surfaces were chosen: a conflict is an earlier verification that shares AT LEAST ONE of
+//     those surfaces.
+//   - No surfaces chosen: a conflict is an earlier verification that also has no surfaces.
+//
+// tooth_surface_ids must already be sorted and de-duplicated.
+async fn check_no_same_service_on_tooth_and_surface_by_other_dentist(
+    db: &impl ConnectionTrait,
+    current_verification: &verification::Model,
+    date_service_performed: Date,
+    tooth_id: Option<String>,
+    tooth_surface_ids: Vec<i32>,
+) -> Result<ValidationCheckResult, DbErr> {
+    let base_condition =
+        same_service_released_condition(current_verification, date_service_performed, &tooth_id);
 
-    // ---3a Find if another dentist did the other verifications.
-    let mut other_dentist_query= verification::Entity::find()
-        .filter(base_condition.clone())
+    // Find if another dentist did the other verifications.
+    let mut other_dentist_query = verification::Entity::find()
+        .filter(base_condition)
         .filter(verification::Column::DentistId.ne(current_verification.dentist_id));
 
     if tooth_surface_ids.is_empty() {
@@ -696,7 +913,6 @@ async fn check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
             )
             .filter(verification_tooth_surfaces::Column::Id.is_null());
     } else {
-
         other_dentist_query = other_dentist_query
             .join(
                 JoinType::InnerJoin,
@@ -704,13 +920,12 @@ async fn check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
             )
             .filter(
                 verification_tooth_surfaces::Column::ToothSurfaceId
-                    .is_in(tooth_surface_ids.clone())
+                    .is_in(tooth_surface_ids.clone()),
             );
     }
     let other_dentist_conflict = other_dentist_query.one(db).await?;
 
-
-    // ---3b if that other dentist exists, error.
+    // If that other dentist exists, error.
     if other_dentist_conflict.is_some() {
         return Ok(ValidationCheckResult {
             code: 4,
@@ -718,21 +933,42 @@ async fn check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
         });
     }
 
-    // --- 4 Narrow to same dentist.
-    let mut same_dentist_same_service_type_condition = base_condition
-        .clone()
-        .add(verification::Column::DentistId.eq(current_verification.dentist_id));
+    Ok(ValidationCheckResult::ok())
+}
 
-    // ---4a Compare service types
+// check_no_same_service_on_tooth_and_surface_by_same_dentist() is rule R5 (reject code 5).
+// It disallows the same service on the same tooth and surface on the same day if the SAME
+// dentist already has a released approval code for it with the same service type.
+// The same dentist is allowed to repeat it with a different service type (the "Comments"
+// option), for example First Time and then Root Fragment.
+//
+// Surfaces are compared the same way as in R4 (overlap, or both empty).
+// tooth_surface_ids must already be sorted and de-duplicated.
+async fn check_no_same_service_on_tooth_and_surface_by_same_dentist(
+    db: &impl ConnectionTrait,
+    current_verification: &verification::Model,
+    date_service_performed: Date,
+    tooth_id: Option<String>,
+    tooth_surface_ids: Vec<i32>,
+    tooth_service_type_id: Option<i32>,
+) -> Result<ValidationCheckResult, DbErr> {
+    let base_condition =
+        same_service_released_condition(current_verification, date_service_performed, &tooth_id);
+
+    // Narrow to the same dentist.
+    let mut same_dentist_same_service_type_condition =
+        base_condition.add(verification::Column::DentistId.eq(current_verification.dentist_id));
+
+    // Compare service types
     same_dentist_same_service_type_condition = match tooth_service_type_id {
         Some(v) => same_dentist_same_service_type_condition
             .add(verification::Column::ToothServiceTypeId.eq(v)),
         None => same_dentist_same_service_type_condition
             .add(verification::Column::ToothServiceTypeId.is_null()),
     };
-    // --- 4b find a conflict of same service type.
-    let mut same_dentist_query= verification::Entity::find()
-        .filter(same_dentist_same_service_type_condition);
+    // Find a conflict of same service type.
+    let mut same_dentist_query =
+        verification::Entity::find().filter(same_dentist_same_service_type_condition);
 
     if tooth_surface_ids.is_empty() {
         same_dentist_query = same_dentist_query
@@ -749,12 +985,12 @@ async fn check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
             )
             .filter(
                 verification_tooth_surfaces::Column::ToothSurfaceId
-                    .is_in(tooth_surface_ids.clone())
+                    .is_in(tooth_surface_ids.clone()),
             );
     }
     let same_dentist_same_service_type_conflict = same_dentist_query.one(db).await?;
 
-    // --- 4c If found, return error
+    // If found, return error
     if same_dentist_same_service_type_conflict.is_some() {
         return Ok(ValidationCheckResult {
             code: 5,
@@ -762,11 +998,94 @@ async fn check_no_same_dental_service_on_tooth_id_and_surface_and_service_type(
         });
     }
 
-    // ----5 all good
+    Ok(ValidationCheckResult::ok())
+}
+
+// check_tooth_not_already_extracted() is rule R6 (reject code 8).
+// Once a tooth has been extracted (a released approval code exists for an extraction service on
+// that member and tooth), no later service can be released on it, whichever dentist did it.
+// Only services dated AFTER the extraction are blocked, because dentists sometimes report a
+// service long after performing it, so a service dated before the extraction is still valid.
+// If the tooth has several released extractions, the earliest one decides.
+//
+// Example: tooth 11 was extracted on 10 Jan.
+//   - A service on 11 dated 1 Feb  -> rejected (after the extraction).
+//   - A service on 11 dated 10 Jan -> allowed (same day is not "after").
+//   - A service on 11 dated 1 Dec of the year before -> allowed (it happened before).
+//   - A service on tooth 12 -> not affected.
+//
+// Which services count as extractions is set by EXTRACTION_SERVICE_NAMES.
+async fn check_tooth_not_already_extracted(
+    db: &impl ConnectionTrait,
+    current_verification: &verification::Model,
+    date_service_performed: Date,
+    tooth_id: Option<String>,
+) -> Result<ValidationCheckResult, DbErr> {
+    // Services that don't record a tooth can't be tied to an extracted tooth, so R6 passes.
+    let Some(tooth_id) = tooth_id else {
+        return Ok(ValidationCheckResult::ok());
+    };
+
+    // Look up the ids of the services that count as an extraction.
+    let extraction_service_ids: Vec<i32> = dental_service::Entity::find()
+        .filter(dental_service::Column::Name.is_in(EXTRACTION_SERVICE_NAMES))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|service| service.id)
+        .collect();
+
+    if extraction_service_ids.is_empty() {
+        return Ok(ValidationCheckResult::ok());
+    }
+
+    // Find the earliest released extraction on this member's tooth.
+    let earliest_extraction = verification::Entity::find()
+        .filter(verification::Column::Id.ne(current_verification.id))
+        .filter(verification::Column::MemberId.eq(current_verification.member_id))
+        .filter(verification::Column::ToothId.eq(tooth_id))
+        .filter(verification::Column::DentalServiceId.is_in(extraction_service_ids))
+        .filter(verification::Column::ApprovalCode.is_not_null())
+        .filter(verification::Column::StatusId.eq(99))
+        .filter(verification::Column::DateServicePerformed.is_not_null())
+        .order_by_asc(verification::Column::DateServicePerformed)
+        .one(db)
+        .await?;
+
+    if let Some(extraction) = earliest_extraction {
+        if let Some(extraction_date) = extraction.date_service_performed {
+            if date_service_performed > extraction_date {
+                return Ok(ValidationCheckResult {
+                    code: 8,
+                    message: "this tooth was already extracted on an earlier date, so no further service can be released for it",
+                });
+            }
+        }
+    }
+
     Ok(ValidationCheckResult::ok())
 }
 
 // region: Get Approval Code For Verification ID
+// get_approval_code_for_verification_id() is the endpoint behind the "Get Approval Code"
+// button in the Approval Code Request dialog. In order, it:
+//
+//   1. Loads the verification (404 if it doesn't exist).
+//   2. R1: if a code was already released, replies with reject code 7 and the existing code.
+//   3. Runs the release rules R2..R6 (check_approval_code_release). If one fails, it replies
+//      with that rule's reject code and message. NOTHING is saved.
+//   4. Otherwise it checks the submitted surface ids exist (400 if not).
+//   5. In one database transaction, it generates the code and saves it together with the
+//      service details, and replaces the verification's tooth surfaces. The verification
+//      becomes Done (status_id = 99). Either everything is saved or nothing is.
+//   6. Replies with reject code 0 and the new approval code.
+//
+// Note that rejections are returned as a normal HTTP 200 response with a non-zero
+// reject_code. Only a missing verification or bad surface ids produce HTTP errors.
+//
+// Known limitation: the rules are checked first and the code is saved afterwards, in
+// separate steps. Two requests for conflicting verifications arriving at the very same
+// moment could both pass the checks before either is saved.
 #[instrument(skip(state, auth_user, payload), err(Debug))]
 pub async fn get_approval_code_for_verification_id(
     State(state): State<AppState>,
@@ -774,7 +1093,6 @@ pub async fn get_approval_code_for_verification_id(
     Path(verification_id): Path<i32>,
     Json(payload): Json<GetApprovalCodeRequest>,
 ) -> Result<Json<GetApprovalCodeResponse>, (StatusCode, String)> {
-
     // --- 1. Retrieve the verification row defined by verification_id
     let verification_model = verification::Entity::find()
         .filter(verification::Column::Id.eq(verification_id))
@@ -788,6 +1106,8 @@ pub async fn get_approval_code_for_verification_id(
             )
         })?;
 
+    // R1: a code can only be released once per verification. If one already exists, return it
+    // (with reject code 7) so the dialog can show it again instead of issuing a second one.
     if verification_model.approval_code.is_some() || verification_model.status_id == 99 {
         return Ok(Json(GetApprovalCodeResponse {
             reject_code: 7,
@@ -805,8 +1125,8 @@ pub async fn get_approval_code_for_verification_id(
         payload.tooth_surface_ids.clone(),
         payload.tooth_service_type_id,
     )
-        .await
-        .map_err(internal_error)?;
+    .await
+    .map_err(internal_error)?;
 
     // --- 2a. If there was an issue, return the code and message.
     if validation.code != 0 {
@@ -818,11 +1138,12 @@ pub async fn get_approval_code_for_verification_id(
     }
 
     // --- 3. There were no problems. All clear. Save the approval code.
+    // Sort and de-duplicate the surfaces so each surface is stored only once.
     let mut tooth_surface_ids = payload.tooth_surface_ids.clone();
     tooth_surface_ids.sort();
     tooth_surface_ids.dedup();
 
-    // validate submitted tooth_surface_ids before saving
+    // validate submitted tooth_surface_ids before saving: every id must exist in tooth_surface.
     if !tooth_surface_ids.is_empty() {
         let found_count = tooth_surface::Entity::find()
             .filter(tooth_surface::Column::Id.is_in(tooth_surface_ids.clone()))
@@ -834,16 +1155,20 @@ pub async fn get_approval_code_for_verification_id(
             return Err((
                 StatusCode::BAD_REQUEST,
                 "One or more tooth_surface_ids are invalid".to_string(),
-                ));
+            ));
         }
-
     }
 
     // Use transaction so verification update and surface rows save together
     let txn = state.db.begin().await.map_err(internal_error)?;
 
+    // The code is derived from the verification id (see generate_approval_code), so it can
+    // be decoded back to the verification later without storing a lookup table.
     let approval_code = generate_approval_code(verification_id);
 
+    // Record the service details and who approved it and when, then mark it Done.
+    // These details are saved now (not when the verification was created) because they are
+    // only known once the CSR fills in the dialog.
     let mut verification_active: verification::ActiveModel = verification_model.into();
     verification_active.date_service_performed = Set(Some(payload.date_service_performed));
     verification_active.tooth_id = Set(payload.tooth_id.clone());
@@ -859,22 +1184,26 @@ pub async fn get_approval_code_for_verification_id(
         .await
         .map_err(internal_error)?;
 
-    // Delete any existing tooth surfaces rows for this verification.
+    // Replace the surfaces: delete any existing rows for this verification, then insert the
+    // submitted ones below. (Surfaces live in their own table, one row per surface, because
+    // R4 and R5 compare them.)
     verification_tooth_surfaces::Entity::delete_many()
         .filter(verification_tooth_surfaces::Column::VerificationId.eq(verification_id))
         .exec(&txn)
         .await
         .map_err(internal_error)?;
 
-        // Insert the submitted tooth surface rows.
+    // Insert the submitted tooth surface rows.
     if !tooth_surface_ids.is_empty() {
         let surface_models = tooth_surface_ids
             .into_iter()
-            .map(|tooth_surface_id| verification_tooth_surfaces::ActiveModel{
-                verification_id: Set(verification_id),
-                tooth_surface_id: Set(tooth_surface_id),
-                ..Default::default()
-            })
+            .map(
+                |tooth_surface_id| verification_tooth_surfaces::ActiveModel {
+                    verification_id: Set(verification_id),
+                    tooth_surface_id: Set(tooth_surface_id),
+                    ..Default::default()
+                },
+            )
             .collect::<Vec<_>>();
 
         verification_tooth_surfaces::Entity::insert_many(surface_models)
@@ -883,6 +1212,8 @@ pub async fn get_approval_code_for_verification_id(
             .map_err(internal_error)?;
     }
 
+    // Nothing is permanent until this commit. If any step above failed, the transaction is
+    // dropped and rolled back, so a half-saved approval can't exist.
     txn.commit().await.map_err(internal_error)?;
 
     // --- 4. Return the response.
@@ -895,27 +1226,48 @@ pub async fn get_approval_code_for_verification_id(
 
 // endregion: Get Approval Code for Verification ID
 
-
 // region: generate_approval_code
+/*
+ How an approval code is built. The code is NOT random and NOT stored in a lookup table:
+ it is computed from the verification id, so it can be turned back into that id (and
+ checked for tampering) later by decode_approval_code().
+
+ A code looks like  ABC-DEF-GHJ  (9 letters/digits in 3 groups of 3). It is made of:
+   - an ID part (5 characters): the verification id, scrambled by XOR with a secret mask so
+     that consecutive ids don't produce visibly consecutive codes.
+   - a TAG part (4 characters): a short signature (HMAC-SHA256 of the id with a secret) that
+     proves the code was issued by this system. Someone who guesses a code can't produce a
+     valid tag without the secret.
+ Both parts are written in base 32 using an alphabet that leaves out easily confused
+ characters (no I, O, 0, 1) so codes are easier to read out over the phone.
+*/
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
- const APPROVAL_CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+// 32 symbols = 5 bits per character. I, O, 0 and 1 are left out to avoid mix-ups.
+const APPROVAL_CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+// 5 characters x 5 bits = 25 bits for the id part (room for ids up to ~33 million).
 const ID_PART_LEN: usize = 5;
+// 4 characters x 5 bits = 20 bits for the tag part.
 const TAG_PART_LEN: usize = 4;
 
+// generate_approval_code() turns a verification id into its approval code, e.g. "ABC-DEF-GHJ".
+// The same id always gives the same code.
+//
+// Note: the secret is written directly in the source code. Anyone with the source can
+// generate valid codes, and changing the secret would make every existing code undecodable.
 fn generate_approval_code(verification_id: i32) -> String {
     assert!(verification_id >= 0, "verification_id must be non-negative");
 
     let secret = "Dental Network Company's Random Secret";
     let id_u64 = verification_id as u64;
 
+    // Step 1: derive a fixed 25-bit mask from the secret. It is the same for every code.
     let mut mask_mac =
-        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes())
-            .expect("invalid HMAC key");
+        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes()).expect("invalid HMAC key");
     mask_mac.update(b"approval-code-mask:v1");
     let mask_bytes = mask_mac.finalize().into_bytes();
 
@@ -923,11 +1275,13 @@ fn generate_approval_code(verification_id: i32) -> String {
     mask_arr.copy_from_slice(&mask_bytes[..8]);
     let mask_25 = u64::from_be_bytes(mask_arr) & ((1u64 << 25) - 1);
 
+    // Step 2: scramble the id by XOR with the mask. XOR is reversible: doing it again with
+    // the same mask gives the original id back (that is what decode does).
     let obfuscated_id = id_u64 ^ mask_25;
 
+    // Step 3: compute the 20-bit signature (tag) of this specific id.
     let mut tag_mac =
-        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes())
-            .expect("invalid HMAC key");
+        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes()).expect("invalid HMAC key");
     tag_mac.update(b"approval-code-tag:v1:");
     tag_mac.update(verification_id.to_string().as_bytes());
     let tag_bytes = tag_mac.finalize().into_bytes();
@@ -936,6 +1290,7 @@ fn generate_approval_code(verification_id: i32) -> String {
     tag_arr.copy_from_slice(&tag_bytes[..4]);
     let tag_20 = (u32::from_be_bytes(tag_arr) >> 12) & ((1u32 << 20) - 1);
 
+    // Step 4: write both numbers as fixed-length base-32 text and join them with hyphens.
     let id_part = encode_base32_fixed(obfuscated_id, ID_PART_LEN);
     let tag_part = encode_base32_fixed(tag_20 as u64, TAG_PART_LEN);
 
@@ -943,6 +1298,8 @@ fn generate_approval_code(verification_id: i32) -> String {
     format_approval_code(&raw)
 }
 
+// encode_base32_fixed() writes a number as exactly `len` base-32 characters, padded on the
+// left with the first symbol of the alphabet ("A", which stands for 0).
 fn encode_base32_fixed(mut value: u64, len: usize) -> String {
     let mut out = vec!['A'; len];
     for i in (0..len).rev() {
@@ -954,6 +1311,7 @@ fn encode_base32_fixed(mut value: u64, len: usize) -> String {
     out.into_iter().collect()
 }
 
+// format_approval_code() inserts a hyphen after every 3 characters: "ABCDEFGHJ" -> "ABC-DEF-GHJ".
 fn format_approval_code(raw: &str) -> String {
     debug_assert_eq!(raw.len(), 9);
 
@@ -967,18 +1325,20 @@ fn format_approval_code(raw: &str) -> String {
     out
 }
 
-
 // endregion: generate_approval_code
-
 
 // region HTTP Check Approval Code
 
+// The answer to "is this a genuine approval code?". verification_id is only filled in when it is.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CheckApprovalCodeResponse {
     pub is_approval_code: bool,
     pub verification_id: Option<i32>,
 }
 
+// check_approval_code() lets anyone holding a code check it. It only checks that the code is
+// well-formed and correctly signed (via decode_approval_code); it does not look in the
+// database, so it does not say whether that verification still exists or is cancelled.
 pub async fn check_approval_code(
     Path(code): Path<String>,
 ) -> Result<Json<CheckApprovalCodeResponse>, (StatusCode, String)> {
@@ -993,8 +1353,14 @@ pub async fn check_approval_code(
 
 // endregion HTTP Check Approval Code
 
-
 // region: Check Approval Code
+// decode_approval_code() is the reverse of generate_approval_code(): it takes a code like
+// "ABC-DEF-GHJ" and returns the verification id inside it, or None if the code is not valid
+// (wrong shape, characters outside the alphabet, or a signature that doesn't match).
+//
+// It works by undoing the steps of generate_approval_code and then recomputing the signature
+// for the id it found. If the signature on the code equals the recomputed one, the code was
+// issued by this system.
 pub fn decode_approval_code(code: &str) -> Option<i32> {
     let secret = "Dental Network Company's Random Secret";
 
@@ -1023,8 +1389,7 @@ pub fn decode_approval_code(code: &str) -> Option<i32> {
 
     // 4. Rebuild the same 25-bit mask
     let mut mask_mac =
-        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes())
-            .expect("invalid HMAC key");
+        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes()).expect("invalid HMAC key");
     mask_mac.update(b"approval-code-mask:v1");
     let mask_bytes = mask_mac.finalize().into_bytes();
 
@@ -1043,8 +1408,7 @@ pub fn decode_approval_code(code: &str) -> Option<i32> {
 
     // 6. Recompute the expected 20-bit tag
     let mut tag_mac =
-        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes())
-            .expect("invalid HMAC key");
+        <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes()).expect("invalid HMAC key");
     tag_mac.update(b"approval-code-tag:v1:");
     tag_mac.update(verification_id.to_string().as_bytes());
     let tag_bytes = tag_mac.finalize().into_bytes();
@@ -1061,10 +1425,13 @@ pub fn decode_approval_code(code: &str) -> Option<i32> {
     Some(verification_id)
 }
 
+// is_approval_code() is true if the text is a valid, correctly signed approval code.
 pub fn is_approval_code(code: &str) -> bool {
     decode_approval_code(code).is_some()
 }
 
+// decode_base32_fixed() is the reverse of encode_base32_fixed(): it reads base-32 text back
+// into a number. Returns None if any character is not in the alphabet.
 fn decode_base32_fixed(s: &str) -> Option<u64> {
     let mut value = 0u64;
 
@@ -1076,6 +1443,8 @@ fn decode_base32_fixed(s: &str) -> Option<u64> {
     Some(value)
 }
 
+// approval_code_char_index() returns the position (0..31) of a character in the alphabet.
+// Case-insensitive, so "abc-def-ghj" works the same as "ABC-DEF-GHJ".
 fn approval_code_char_index(ch: char) -> Option<u8> {
     let upper = ch.to_ascii_uppercase() as u8;
     APPROVAL_CODE_ALPHABET
@@ -1084,5 +1453,604 @@ fn approval_code_char_index(ch: char) -> Option<u8> {
         .map(|i| i as u8)
 }
 
-
 // endregion: Check Approval Code
+
+// region: Approval Code Release Rule Tests
+// These tests need the database in DATABASE_URL, with migrations applied. Each test works
+// inside a transaction that is never committed, so nothing is left behind.
+#[cfg(test)]
+mod release_rule_tests {
+    use super::*;
+    use sea_orm::{Database, DatabaseTransaction, Statement};
+
+    const DONE: i32 = 99;
+
+    struct Ctx {
+        member: i32,
+        dentist_a: i32,
+        dentist_b: i32,
+        clinic: i32,
+        extraction: i32,
+        temp_filling: i32,
+        perm_filling_tooth: i32,
+        checkup: i32,
+        root_fragment: i32,
+        backjob: i32,
+        first_time: i32,
+    }
+
+    async fn scalar(txn: &DatabaseTransaction, sql: String) -> i32 {
+        txn.query_one_raw(Statement::from_string(txn.get_database_backend(), sql))
+            .await
+            .unwrap()
+            .expect("row not found")
+            .try_get("", "id")
+            .unwrap()
+    }
+
+    async fn begin() -> (DatabaseTransaction, Ctx) {
+        dotenvy::dotenv().ok();
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+        let txn = Database::connect(url)
+            .await
+            .expect("connect")
+            .begin()
+            .await
+            .unwrap();
+        let by_name = |t: &str, n: &str| format!("SELECT id FROM {t} WHERE name = '{n}'");
+        let ctx = Ctx {
+            // A member with no verifications, so existing data can't interfere.
+            member: scalar(
+                &txn,
+                "SELECT id FROM master_list_member m WHERE NOT EXISTS \
+                (SELECT 1 FROM verification v WHERE v.member_id = m.id) ORDER BY id LIMIT 1"
+                    .into(),
+            )
+            .await,
+            dentist_a: scalar(&txn, "SELECT id FROM dentist ORDER BY id LIMIT 1".into()).await,
+            dentist_b: scalar(
+                &txn,
+                "SELECT id FROM dentist ORDER BY id OFFSET 1 LIMIT 1".into(),
+            )
+            .await,
+            clinic: scalar(
+                &txn,
+                "SELECT id FROM dental_clinic ORDER BY id LIMIT 1".into(),
+            )
+            .await,
+            extraction: scalar(&txn, by_name("dental_service", "Simple Tooth Extraction")).await,
+            temp_filling: scalar(&txn, by_name("dental_service", "Temporary Fillings")).await,
+            perm_filling_tooth: scalar(
+                &txn,
+                by_name("dental_service", "Permanent Fillings (per Tooth)"),
+            )
+            .await,
+            checkup: scalar(&txn, by_name("dental_service", "Checkup/ Consultation")).await,
+            root_fragment: scalar(&txn, by_name("tooth_service_type", "Root Fragment")).await,
+            backjob: scalar(&txn, by_name("tooth_service_type", "Backjob")).await,
+            first_time: scalar(&txn, by_name("tooth_service_type", "First Time")).await,
+        };
+        // Neutralise R2 (endorsement limit) so these tests only exercise R4, R5 and R6.
+        txn.execute_unprepared("UPDATE dental_service SET is_unlimited = TRUE")
+            .await
+            .unwrap();
+        (txn, ctx)
+    }
+
+    fn day(s: &str) -> Date {
+        s.parse().unwrap()
+    }
+
+    // Inserts a verification. released = true makes it a released (Done, with code) one.
+    async fn insert(
+        txn: &DatabaseTransaction,
+        c: &Ctx,
+        dentist: i32,
+        service: i32,
+        date: &str,
+        tooth: Option<&str>,
+        service_type: Option<i32>,
+        released: bool,
+    ) -> i32 {
+        let (status, code) = if released {
+            (DONE, "'TESTCODE'")
+        } else {
+            (1, "NULL")
+        };
+        let tooth = tooth.map_or("NULL".to_string(), |t| format!("'{t}'"));
+        let service_type = service_type.map_or("NULL".to_string(), |t| t.to_string());
+        scalar(
+            txn,
+            format!(
+                "INSERT INTO verification (created_by, dentist_id, member_id, dental_service_id, \
+                 date_service_performed, status_id, approval_code, tooth_id, tooth_service_type_id, \
+                 dental_clinic_id) VALUES ('test', {dentist}, {}, {service}, '{date}', {status}, \
+                 {code}, {tooth}, {service_type}, {}) RETURNING id",
+                c.member, c.clinic
+            ),
+        )
+        .await
+    }
+
+    // Runs the real release check and returns its reject code (0 = ok).
+    async fn code(
+        txn: &DatabaseTransaction,
+        id: i32,
+        date: &str,
+        tooth: Option<&str>,
+        service_type: Option<i32>,
+    ) -> i32 {
+        check_approval_code_release(
+            txn,
+            id,
+            day(date),
+            tooth.map(String::from),
+            vec![],
+            service_type,
+        )
+        .await
+        .unwrap()
+        .code
+    }
+
+    // --- R4: another dentist, same service/tooth/date ---
+    #[tokio::test]
+    async fn r4_blocks_other_dentist_duplicate() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-01-10", Some("11"), None).await, 4);
+    }
+
+    #[tokio::test]
+    async fn r4_allows_different_tooth() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-01-10",
+            Some("12"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-01-10", Some("12"), None).await, 0);
+    }
+
+    #[tokio::test]
+    async fn r4_waived_for_temporary_fillings_any_type() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.temp_filling,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.temp_filling,
+            "2026-01-10",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-01-10", Some("11"), None).await, 0);
+    }
+
+    // --- R5: same dentist, same service type ---
+    #[tokio::test]
+    async fn r5_blocks_same_dentist_same_type() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            Some(c.first_time),
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            Some(c.first_time),
+            false,
+        )
+        .await;
+        assert_eq!(
+            code(&txn, v, "2026-01-10", Some("11"), Some(c.first_time)).await,
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn r5_allows_same_dentist_different_type() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            Some(c.first_time),
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            Some(c.root_fragment),
+            false,
+        )
+        .await;
+        assert_eq!(
+            code(&txn, v, "2026-01-10", Some("11"), Some(c.root_fragment)).await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn r5_waived_for_permanent_filling_only_with_backjob() {
+        let (txn, c) = begin().await;
+        // Backjob: waived.
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.perm_filling_tooth,
+            "2026-01-10",
+            Some("11"),
+            Some(c.backjob),
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.perm_filling_tooth,
+            "2026-01-10",
+            Some("11"),
+            Some(c.backjob),
+            false,
+        )
+        .await;
+        assert_eq!(
+            code(&txn, v, "2026-01-10", Some("11"), Some(c.backjob)).await,
+            0
+        );
+        // First Time: NOT waived (exception is Backjob-specific).
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.perm_filling_tooth,
+            "2026-01-11",
+            Some("12"),
+            Some(c.first_time),
+            true,
+        )
+        .await;
+        let v2 = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.perm_filling_tooth,
+            "2026-01-11",
+            Some("12"),
+            Some(c.first_time),
+            false,
+        )
+        .await;
+        assert_eq!(
+            code(&txn, v2, "2026-01-11", Some("12"), Some(c.first_time)).await,
+            5
+        );
+    }
+
+    // --- R6: extracted tooth ---
+    #[tokio::test]
+    async fn r6_blocks_service_after_extraction() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-02-01",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-02-01", Some("11"), None).await, 8);
+    }
+
+    #[tokio::test]
+    async fn r6_allows_service_dated_before_extraction() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2025-12-01",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2025-12-01", Some("11"), None).await, 0);
+    }
+
+    #[tokio::test]
+    async fn r6_allows_service_on_same_day_as_extraction() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-01-10",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-01-10", Some("11"), None).await, 0);
+    }
+
+    #[tokio::test]
+    async fn r6_ignores_other_teeth_and_unreleased_extractions() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let other_tooth = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-02-01",
+            Some("12"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(
+            code(&txn, other_tooth, "2026-02-01", Some("12"), None).await,
+            0
+        );
+        // An unreleased extraction on tooth 21 must not block anything.
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("21"),
+            None,
+            false,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-02-01",
+            Some("21"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-02-01", Some("21"), None).await, 0);
+    }
+
+    #[tokio::test]
+    async fn r6_uses_earliest_extraction() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-03-01",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.extraction,
+            "2026-01-01",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        // After the earlier extraction (Jan 1) but before the later one (Mar 1): blocked.
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-02-01",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-02-01", Some("11"), None).await, 8);
+    }
+
+    #[tokio::test]
+    async fn r6_waived_for_root_fragment_extraction_only() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        // Second extraction with Root Fragment on the extracted tooth: R6 waived.
+        let rf = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            Some(c.root_fragment),
+            false,
+        )
+        .await;
+        assert_eq!(
+            code(&txn, rf, "2026-02-01", Some("11"), Some(c.root_fragment)).await,
+            0
+        );
+        // Same extraction with no service type: R6 still applies.
+        let plain = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, plain, "2026-02-01", Some("11"), None).await, 8);
+    }
+
+    #[tokio::test]
+    async fn r6_does_not_apply_without_a_tooth() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-01-10",
+            Some("11"),
+            None,
+            true,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.checkup,
+            "2026-02-01",
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(code(&txn, v, "2026-02-01", None, None).await, 0);
+    }
+}
+// endregion: Approval Code Release Rule Tests
