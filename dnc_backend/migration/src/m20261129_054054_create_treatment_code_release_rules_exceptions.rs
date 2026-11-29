@@ -22,27 +22,32 @@ const ALLOWED_RULE_CODES: [&str; 3] = ["R4", "R5", "R6"];
 
 const UNIQUE_INDEX_NAME: &str = "uq_tcr_rules_exceptions_service_type_rule";
 
-// Seed data: (dental_service name, tooth_service_type name or None for "any", rule codes).
+// Seed data: (candidate dental_service names, tooth_service_type name or None for "any", rule codes).
 // Names are resolved to ids at migration time, so a missing name fails the migration
-// instead of silently skipping the row.
-const SEED_EXCEPTIONS: [(&str, Option<&str>, &[&str]); 5] = [
+// instead of silently skipping the row. Some databases use different names for the same
+// service, so several candidates can be listed; the first one that exists is used.
+const SEED_EXCEPTIONS: [(&[&str], Option<&str>, &[&str]); 5] = [
     (
-        "Simple Tooth Extraction",
+        &["Simple Tooth Extraction", "Tooth Extraction"],
         Some("Root Fragment"),
         &["R4", "R5", "R6"],
     ),
     (
-        "Permanent Fillings (per Tooth)",
+        &["Permanent Fillings (per Tooth)"],
         Some("Backjob"),
         &["R4", "R5"],
     ),
     (
-        "Permanent Fillings (per Surface)",
+        &["Permanent Fillings (per Surface)"],
         Some("Backjob"),
         &["R4", "R5"],
     ),
-    ("Temporary Fillings", None, &["R4", "R5"]),
-    ("Recementation of Jacket Crown", None, &["R4", "R5"]),
+    (&["Temporary Fillings"], None, &["R4", "R5"]),
+    (
+        &["Recementation of Jacket Crown", "Recementation of Crown"],
+        None,
+        &["R4", "R5"],
+    ),
 ];
 
 #[async_trait::async_trait]
@@ -71,8 +76,8 @@ impl Migration {
     async fn seed_exceptions(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
         let db = manager.get_connection();
 
-        for (service_name, service_type_name, rule_codes) in SEED_EXCEPTIONS {
-            let service_id = Self::find_id_by_name(db, "dental_service", service_name).await?;
+        for (service_names, service_type_name, rule_codes) in SEED_EXCEPTIONS {
+            let service_id = Self::find_id_by_any_name(db, "dental_service", service_names).await?;
             let service_type_id = match service_type_name {
                 Some(name) => Some(Self::find_id_by_name(db, "tooth_service_type", name).await?),
                 None => None,
@@ -96,6 +101,21 @@ impl Migration {
             }
         }
         Ok(())
+    }
+
+    async fn find_id_by_any_name(
+        db: &SchemaManagerConnection<'_>,
+        table: &str,
+        names: &[&str],
+    ) -> Result<i32, DbErr> {
+        for name in names {
+            if let Ok(id) = Self::find_id_by_name(db, table, name).await {
+                return Ok(id);
+            }
+        }
+        Err(DbErr::Custom(format!(
+            "{table} row not found for any of {names:?}"
+        )))
     }
 
     async fn find_id_by_name(
