@@ -843,7 +843,7 @@ async fn check_other_released_approval_codes_for_same_date(
         .await?;
     tracing::info!(
         "DentistId:{} MemberID:{} Date:{} have {} occurrences.",
-        current_verification.dental_service_id,
+        current_verification.dentist_id,
         current_verification.member_id,
         date_service_performed,
         count
