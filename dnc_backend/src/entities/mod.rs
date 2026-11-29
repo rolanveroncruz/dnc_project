@@ -52,5 +52,6 @@ pub mod tooth_surface;
 pub mod treatment_code_release_rules_exceptions;
 pub mod user;
 pub mod verification;
+pub mod verification_edit_log;
 pub mod verification_status;
 pub mod verification_tooth_surfaces;

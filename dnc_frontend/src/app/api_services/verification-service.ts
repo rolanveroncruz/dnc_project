@@ -29,7 +29,7 @@ export interface VerificationLookupResponse {
     approved_amount: number | null;
     dentist_notes: string | null;
     date_service_performed: string | null;
-    tooth_id: number | null;
+    tooth_id: string | null;
     tooth_surface_names: string | null;
 }
 export interface ExtendedVerificationLookupResponse extends VerificationLookupResponse {
@@ -68,6 +68,27 @@ export interface GetApprovalCodeResponse {
     reject_code: number | null;
     reject_message: string | null;
     approval_code: string | null;
+}
+
+export interface EditVerificationRequest {
+    dental_service_id: number;
+    tooth_id: string | null;
+}
+
+// reject_code 0 = saved; -1 = not editable; > 0 = a release rule (R2..R6) rejected the edit.
+export interface EditVerificationResponse {
+    reject_code: number;
+    reject_message: string;
+}
+
+// A dental service as listed for the Edit Verification procedure dropdown.
+export interface VerificationDentalService {
+    id: number;
+    name: string;
+    type_id: number;
+    is_high_end: boolean;
+    record_tooth: boolean;
+    record_surface: boolean;
 }
 
 export interface ToothSurface{
@@ -130,6 +151,14 @@ export class VerificationService {
     requestApprovalCode(verification_id:number, payload: GetApprovalCodeRequest): Observable<GetApprovalCodeResponse> {
 
         return this.http.post<GetApprovalCodeResponse>(`${this.baseVerificationUrl}/${verification_id}/approval_code`,payload, {headers: this.authHeaders()});
+    }
+
+    editVerification(verification_id: number, payload: EditVerificationRequest): Observable<EditVerificationResponse> {
+        return this.http.patch<EditVerificationResponse>(`${this.baseVerificationUrl}/${verification_id}`, payload, {headers: this.authHeaders()});
+    }
+
+    getVerificationDentalServices(): Observable<VerificationDentalService[]> {
+        return this.http.get<VerificationDentalService[]>(`${this.baseUrl}/verification_dental_services`, {headers: this.authHeaders()});
     }
 
     getToothSurfaces():Observable<ToothSurface[]>{

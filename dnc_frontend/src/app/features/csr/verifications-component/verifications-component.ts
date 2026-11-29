@@ -22,6 +22,11 @@ import {
     UploadHighEndServiceFilesDialogData,
     UploadHighEndServiceFilesDialogResult
 } from './upload-high-end-service-files-component/upload-high-end-service-files-component';
+import {
+    EditVerifications,
+    EditVerificationsDialogData,
+    EditVerificationsDialogResult
+} from './edit-verifications/edit-verifications';
 import {forkJoin} from 'rxjs';
 
 @Component({
@@ -170,6 +175,55 @@ export class VerificationsComponent implements OnInit {
 
     }
 
+
+    // region: Edit Verification
+    // Clicking a row opens the Edit Verification dialog, but only for verifications whose
+    // approval code was already released (status_id == 99, Done). The row's own buttons stop
+    // the click from reaching here.
+    onRowClicked(row: ExtendedVerificationLookupResponse): void {
+        if (row.status_id !== 99) {
+            return;
+        }
+        this.openEditVerificationDialog(row);
+    }
+
+    openEditVerificationDialog(row: ExtendedVerificationLookupResponse): void {
+        const dialogData: EditVerificationsDialogData = {
+            verification_id: row.verification_id,
+            date_created: row.date_created,
+            dentist_name: row.dentist_name,
+            dental_clinic_name: row.dental_clinic_name,
+            master_list_member_name: row.master_list_member_name,
+            member_account_number: row.member_account_number,
+            endorsement_agreement_corp_number: row.endorsement_agreement_corp_number,
+            status_name: row.status_name,
+            approval_code: row.approval_code,
+            approved_by: row.approved_by,
+            approval_date: row.approval_date,
+            date_service_performed: row.date_service_performed,
+            tooth_surface_names: row.tooth_surface_names,
+            dental_service_id: row.dental_service_id,
+            dental_service_is_high_end: row.dental_service_is_high_end,
+            tooth_id: row.tooth_id,
+        };
+
+        this.dialog.open<
+            EditVerifications,
+            EditVerificationsDialogData,
+            EditVerificationsDialogResult
+        >(EditVerifications, {
+            width: '600px',
+            maxWidth: '95vw',
+            maxHeight: '95vh',
+            data: dialogData,
+            disableClose: true,
+        }).afterClosed().subscribe(result => {
+            if (result?.saved) {
+                this.loadVerifications();
+            }
+        });
+    }
+    // endregion: Edit Verification
 
     onClickActionButton(row:ExtendedVerificationLookupResponse){
         console.log('Clicked Action Button');

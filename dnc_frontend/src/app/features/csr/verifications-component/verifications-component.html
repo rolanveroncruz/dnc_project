@@ -21,6 +21,7 @@
                     [data]="ds"
                     [showAddButton]="false"
                     [hideSecondaryAction]="isSecondaryActionHidden"
+                    (rowClicked)="onRowClicked($event)"
                     (primaryActionClicked)="onClickActionButton($event)"
                     [secondaryActionLabel]="'Cancel'"
                     [secondaryActionIcon]="'cancel'"

@@ -1,0 +1,134 @@
+<h2 mat-dialog-title>Edit Verification #{{ data.verification_id }}</h2>
+
+<mat-dialog-content>
+    <div class="details-grid">
+        <div class="detail-row">
+            <span class="label">Date Created</span>
+            <span class="value">{{ data.date_created | date:'medium' }}</span>
+        </div>
+
+        <div class="detail-row">
+            <span class="label">Dentist</span>
+            <span class="value">{{ data.dentist_name }}</span>
+        </div>
+
+        <div class="detail-row">
+            <span class="label">Clinic</span>
+            <span class="value">{{ data.dental_clinic_name }}</span>
+        </div>
+
+        <div class="detail-row">
+            <span class="label">Member</span>
+            <span class="value">{{ data.master_list_member_name }}</span>
+        </div>
+
+        <div class="detail-row">
+            <span class="label">Account No.</span>
+            <span class="value">{{ data.member_account_number }}</span>
+        </div>
+
+        @if (data.endorsement_agreement_corp_number) {
+            <div class="detail-row">
+                <span class="label">Agmt/Corp Number</span>
+                <span class="value">{{ data.endorsement_agreement_corp_number }}</span>
+            </div>
+        }
+
+        <div class="detail-row">
+            <span class="label">Status</span>
+            <span class="value">{{ data.status_name }}</span>
+        </div>
+
+        @if (data.date_service_performed) {
+            <div class="detail-row">
+                <span class="label">Service Date</span>
+                <span class="value">{{ data.date_service_performed | date:'mediumDate' }}</span>
+            </div>
+        }
+
+        @if (data.tooth_surface_names) {
+            <div class="detail-row">
+                <span class="label">Surface</span>
+                <span class="value">{{ data.tooth_surface_names }}</span>
+            </div>
+        }
+
+        @if (data.approval_code) {
+            <div class="detail-row">
+                <span class="label">Approval Code</span>
+                <span class="value">{{ data.approval_code }}</span>
+            </div>
+        }
+
+        @if (data.approved_by) {
+            <div class="detail-row">
+                <span class="label">Approved By</span>
+                <span class="value">
+                    {{ data.approved_by }}
+                    @if (data.approval_date) {
+                        (on {{ data.approval_date | date:'medium' }})
+                    }
+                </span>
+            </div>
+        }
+    </div>
+
+    @if (loadError()) {
+        <div class="field-error">{{ loadError() }}</div>
+    } @else if (loadingServices()) {
+        <p class="loading-message">Loading procedures...</p>
+    } @else {
+        <form [formGroup]="form" class="form-section">
+            <mat-form-field appearance="outline" class="full-width">
+                <mat-label>Procedure</mat-label>
+                <mat-select formControlName="dental_service_id">
+                    @for (service of services(); track service.id) {
+                        <mat-option [value]="service.id">{{ service.name }}</mat-option>
+                    }
+                </mat-select>
+                @if (form.controls.dental_service_id.hasError('required')) {
+                    <mat-error>Procedure is required.</mat-error>
+                }
+            </mat-form-field>
+
+            @if (showTooth()) {
+                <mat-form-field appearance="outline" class="full-width">
+                    <mat-label>Tooth Number</mat-label>
+                    <mat-select formControlName="tooth_id">
+                        @for (toothId of toothIds; track toothId) {
+                            <mat-option [value]="toothId">{{ toothId }}</mat-option>
+                        }
+                    </mat-select>
+                    @if (form.controls.tooth_id.hasError('required')) {
+                        <mat-error>Tooth number is required for this procedure.</mat-error>
+                    }
+                </mat-form-field>
+            } @else if (selectedService() && data.tooth_id != null) {
+                <div class="info-message full-width">
+                    This procedure doesn't record a tooth, so the current tooth ({{ data.tooth_id }}) will be cleared.
+                </div>
+            }
+
+            @if (rejectMessage()) {
+                <div class="reject-message full-width">
+                    {{ rejectMessage() }}
+                </div>
+            }
+        </form>
+    }
+</mat-dialog-content>
+
+<mat-dialog-actions align="end">
+    <button mat-button type="button" (click)="cancel()" [disabled]="saving()">
+        Cancel
+    </button>
+
+    <button
+        mat-flat-button
+        color="primary"
+        type="button"
+        [disabled]="!canSave()"
+        (click)="save()">
+        {{ saving() ? 'Saving...' : 'Save' }}
+    </button>
+</mat-dialog-actions>

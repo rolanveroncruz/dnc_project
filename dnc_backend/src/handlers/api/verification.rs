@@ -4,8 +4,8 @@ use crate::{
     entities::{
         dental_clinic, dental_service, dentist, endorsement, endorsement_counts,
         high_end_verification_information, master_list_member, tooth_surface,
-        treatment_code_release_rules_exceptions, verification, verification_status,
-        verification_tooth_surfaces,
+        treatment_code_release_rules_exceptions, verification, verification_edit_log,
+        verification_status, verification_tooth_surfaces,
     },
 };
 use axum::extract::Path;
@@ -16,7 +16,7 @@ use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, FromQueryResult,
     JoinType, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Set,
-    TransactionTrait,
+    TransactionSession, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -642,9 +642,38 @@ async fn check_approval_code_release(
         .await?
         .ok_or_else(|| DbErr::Custom(format!("Verification {} not found", verification_id)))?;
 
+    check_release_rules(
+        db,
+        &current_verification,
+        date_service_performed,
+        tooth_id,
+        tooth_surface_ids,
+        tooth_service_type_id,
+    )
+    .await
+}
+
+// check_release_rules() runs R2..R6 against the values in `current_verification`.
+//
+// It is shared by two callers:
+//   - check_approval_code_release(): `current_verification` is the stored row.
+//   - edit_verification(): `current_verification` is the stored row with the PROPOSED
+//     dental_service_id and tooth_id applied, so the rules judge what the verification
+//     would become. The verification's own id is always excluded from the comparisons,
+//     so it never conflicts with itself.
+async fn check_release_rules(
+    db: &impl ConnectionTrait,
+    current_verification: &verification::Model,
+    date_service_performed: Date,
+    tooth_id: Option<String>,
+    tooth_surface_ids: Vec<i32>,
+    tooth_service_type_id: Option<i32>,
+) -> Result<ValidationCheckResult, DbErr> {
+    let verification_id = current_verification.id;
+
     // R2: has the member used up the number of times this service is allowed by their
     // endorsement? Cannot be waived.
-    let result = check_service_allowed_by_endorsement_limit(db, verification_id).await?;
+    let result = check_service_allowed_by_endorsement_limit(db, current_verification).await?;
     if result.code != 0 {
         return Ok(result);
     }
@@ -678,7 +707,7 @@ async fn check_approval_code_release(
     {
         let result = check_no_same_service_on_tooth_and_surface_by_other_dentist(
             db,
-            &current_verification,
+            current_verification,
             date_service_performed,
             tooth_id.clone(),
             tooth_surface_ids.clone(),
@@ -700,7 +729,7 @@ async fn check_approval_code_release(
     {
         let result = check_no_same_service_on_tooth_and_surface_by_same_dentist(
             db,
-            &current_verification,
+            current_verification,
             date_service_performed,
             tooth_id.clone(),
             tooth_surface_ids,
@@ -723,7 +752,7 @@ async fn check_approval_code_release(
     {
         let result = check_tooth_not_already_extracted(
             db,
-            &current_verification,
+            current_verification,
             date_service_performed,
             tooth_id,
         )
@@ -749,13 +778,9 @@ async fn check_approval_code_release(
 // Example: allowance 2, member already has 2 released codes for this service -> rejected.
 async fn check_service_allowed_by_endorsement_limit(
     db: &impl ConnectionTrait,
-    verification_id: i32,
+    current_verification: &verification::Model,
 ) -> Result<ValidationCheckResult, DbErr> {
-    // ---1 retrieve current_verification from verification_id
-    let current_verification = verification::Entity::find_by_id(verification_id)
-        .one(db)
-        .await?
-        .ok_or_else(|| DbErr::Custom(format!("Verification {} not found", verification_id)))?;
+    let verification_id = current_verification.id;
 
     // ---2 retrieve dental_service record from the verification's dental_service_id
     let dental_service = dental_service::Entity::find_by_id(current_verification.dental_service_id)
@@ -1231,6 +1256,274 @@ pub async fn get_approval_code_for_verification_id(
 }
 
 // endregion: Get Approval Code for Verification ID
+
+// Edit Verification region
+// region: Edit Verification
+
+// dental_service.type_id value that marks a high-end service (see get_all_verifications).
+const HIGH_END_SERVICE_TYPE_ID: i32 = 3;
+
+// The status_id of a verification that has an approval code released ("Done").
+const STATUS_DONE: i32 = 99;
+
+// What the Edit Verification dialog sends. Only the procedure (dental service) and the tooth
+// number can be changed. The service date, surfaces, Comments option, dentist, member and the
+// approval code itself are kept as they are.
+#[derive(Debug, Deserialize)]
+pub struct EditVerificationRequest {
+    pub dental_service_id: i32,
+    // None for procedures that don't record a tooth.
+    pub tooth_id: Option<String>,
+}
+
+// The reply to an edit. Like the approval code request, a rule rejection is an HTTP 200 with a
+// non-zero reject_code (same codes as GetApprovalCodeResponse); only a missing verification or
+// invalid input produce HTTP errors.
+//   reject_code 0   = saved.
+//   reject_code > 0 = rejected by a release rule, nothing was saved.
+//   reject_code -1  = not editable (not Done, or changing between high-end and regular).
+#[derive(Debug, Serialize)]
+pub struct EditVerificationResponse {
+    pub reject_code: i32,
+    pub reject_message: String,
+}
+
+impl EditVerificationResponse {
+    fn saved() -> Self {
+        Self {
+            reject_code: 0,
+            reject_message: "ok".to_string(),
+        }
+    }
+    fn not_editable(message: &str) -> Self {
+        Self {
+            reject_code: -1,
+            reject_message: message.to_string(),
+        }
+    }
+}
+
+// edit_verification() lets a CSR correct the procedure and tooth number of a verification
+// whose approval code was already released. In order, it:
+//
+//   1. Loads the verification (404 if missing) and requires it to be Done (status_id = 99).
+//   2. Loads the new procedure (400 if missing or inactive).
+//   3. Blocks changing between a high-end and a regular procedure, because high-end ones need
+//      uploaded files and a dentist approval that a regular verification never went through.
+//   4. Normalises the tooth: a procedure that records a tooth needs one; a procedure that
+//      doesn't gets the tooth (and any stored surfaces) cleared.
+//   5. Re-runs the release rules R2..R6 for what the verification WOULD become. The
+//      verification itself is excluded, so it doesn't conflict with its own current values.
+//      Nothing is saved if a rule fails.
+//   6. In one transaction, updates the procedure and tooth, clears surfaces if the new
+//      procedure doesn't record them, and writes a row to verification_edit_log.
+//
+// The approval code, status, approved_by and approval_date are NOT changed.
+//
+// If nothing actually changed (same procedure and tooth), it replies ok without writing
+// anything, so the audit log only contains real edits.
+#[instrument(skip(state, auth_user, payload), err(Debug))]
+pub async fn edit_verification(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(verification_id): Path<i32>,
+    Json(payload): Json<EditVerificationRequest>,
+) -> Result<Json<EditVerificationResponse>, (StatusCode, String)> {
+    apply_verification_edit(&state.db, verification_id, payload, &auth_user.claims.email)
+        .await
+        .map(Json)
+}
+
+// apply_verification_edit() does the work of edit_verification() (see the steps there). It is a
+// separate function that takes the database and the editor's email so it can be tested without
+// an HTTP request.
+async fn apply_verification_edit<Db>(
+    db: &Db,
+    verification_id: i32,
+    payload: EditVerificationRequest,
+    edited_by: &str,
+) -> Result<EditVerificationResponse, (StatusCode, String)>
+where
+    Db: ConnectionTrait + TransactionTrait,
+{
+    // --- 1. Load the verification and make sure it can be edited.
+    let current = verification::Entity::find_by_id(verification_id)
+        .one(db)
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("Verification {} not found", verification_id),
+            )
+        })?;
+
+    if current.status_id != STATUS_DONE {
+        return Ok(EditVerificationResponse::not_editable(
+            "only a verification with a released approval code can be edited",
+        ));
+    }
+
+    // --- 2. Load the current and the new procedure.
+    let old_service = dental_service::Entity::find_by_id(current.dental_service_id)
+        .one(db)
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Dental service {} not found", current.dental_service_id),
+            )
+        })?;
+
+    let new_service = dental_service::Entity::find_by_id(payload.dental_service_id)
+        .one(db)
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Dental service {} not found", payload.dental_service_id),
+            )
+        })?;
+
+    // Keeping the current procedure is always allowed, even if it was deactivated since.
+    if !new_service.active && new_service.id != old_service.id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "The selected dental service is not active".to_string(),
+        ));
+    }
+
+    // --- 3. High-end <-> regular changes are not allowed.
+    let old_is_high_end = old_service.type_id == HIGH_END_SERVICE_TYPE_ID;
+    let new_is_high_end = new_service.type_id == HIGH_END_SERVICE_TYPE_ID;
+    if old_is_high_end != new_is_high_end {
+        return Ok(EditVerificationResponse::not_editable(
+            "a high-end procedure cannot be changed to a regular one, or the other way around",
+        ));
+    }
+
+    // --- 4. Normalise the tooth for the new procedure.
+    let proposed_tooth_id = payload
+        .tooth_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|tooth| !tooth.is_empty())
+        .map(String::from);
+
+    let proposed_tooth_id = if new_service.record_tooth {
+        match proposed_tooth_id {
+            Some(tooth) => Some(tooth),
+            None => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "A tooth number is required for this dental service".to_string(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    // Nothing to do if neither the procedure nor the tooth changed.
+    if new_service.id == current.dental_service_id && proposed_tooth_id == current.tooth_id {
+        return Ok(EditVerificationResponse::saved());
+    }
+
+    // The surfaces and the Comments option are not editable here, so the rules are checked
+    // against the ones already stored. A procedure that doesn't record surfaces has them cleared.
+    let clear_surfaces = !new_service.record_surface;
+    let stored_surface_ids: Vec<i32> = if clear_surfaces {
+        Vec::new()
+    } else {
+        verification_tooth_surfaces::Entity::find()
+            .filter(verification_tooth_surfaces::Column::VerificationId.eq(verification_id))
+            .all(db)
+            .await
+            .map_err(internal_error)?
+            .into_iter()
+            .map(|row| row.tooth_surface_id)
+            .collect()
+    };
+
+    // A procedure that records surfaces must keep at least one. If the stored verification has
+    // none (the old procedure didn't record surfaces), the CSR can't supply them in this dialog.
+    if new_service.record_surface && stored_surface_ids.is_empty() {
+        return Ok(EditVerificationResponse::not_editable(
+            "the selected procedure needs tooth surfaces, which cannot be edited here",
+        ));
+    }
+
+    // A verification that was Done always has a service date. Guard anyway rather than unwrap.
+    let Some(date_service_performed) = current.date_service_performed else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Verification {} has no service date", verification_id),
+        ));
+    };
+
+    // --- 5. Re-run the release rules for what the verification would become.
+    let mut proposed = current.clone();
+    proposed.dental_service_id = new_service.id;
+    proposed.tooth_id = proposed_tooth_id.clone();
+
+    let validation = check_release_rules(
+        db,
+        &proposed,
+        date_service_performed,
+        proposed_tooth_id.clone(),
+        stored_surface_ids,
+        current.tooth_service_type_id,
+    )
+    .await
+    .map_err(internal_error)?;
+
+    if validation.code != 0 {
+        return Ok(EditVerificationResponse {
+            reject_code: validation.code,
+            reject_message: validation.message.to_string(),
+        });
+    }
+
+    // --- 6. Save the edit and its audit row together.
+    let txn = db.begin().await.map_err(internal_error)?;
+
+    let old_service_id = current.dental_service_id;
+    let old_tooth_id = current.tooth_id.clone();
+
+    let mut active: verification::ActiveModel = current.into();
+    active.dental_service_id = Set(new_service.id);
+    active.tooth_id = Set(proposed_tooth_id.clone());
+    active.update(&txn).await.map_err(internal_error)?;
+
+    if clear_surfaces {
+        verification_tooth_surfaces::Entity::delete_many()
+            .filter(verification_tooth_surfaces::Column::VerificationId.eq(verification_id))
+            .exec(&txn)
+            .await
+            .map_err(internal_error)?;
+    }
+
+    verification_edit_log::ActiveModel {
+        verification_id: Set(verification_id),
+        edited_by: Set(edited_by.to_string()),
+        edited_on: Set(Utc::now().into()),
+        old_dental_service_id: Set(old_service_id),
+        new_dental_service_id: Set(new_service.id),
+        old_tooth_id: Set(old_tooth_id),
+        new_tooth_id: Set(proposed_tooth_id),
+        ..Default::default()
+    }
+    .insert(&txn)
+    .await
+    .map_err(internal_error)?;
+
+    txn.commit().await.map_err(internal_error)?;
+
+    Ok(EditVerificationResponse::saved())
+}
+// endregion: Edit Verification
 
 // region: generate_approval_code
 /*
@@ -2062,3 +2355,506 @@ mod release_rule_tests {
     }
 }
 // endregion: Approval Code Release Rule Tests
+
+// Edit Verification Tests region
+// region: Edit Verification Tests
+// These tests need the database in DATABASE_URL, with migrations applied. Each test works
+// inside a transaction that is never committed, so nothing is left behind.
+#[cfg(test)]
+mod edit_verification_tests {
+    use super::*;
+    use sea_orm::{Database, DatabaseTransaction, Statement};
+
+    struct Ctx {
+        member: i32,
+        dentist_a: i32,
+        dentist_b: i32,
+        clinic: i32,
+        extraction: i32,
+        checkup: i32,
+        perm_filling_tooth: i32,
+        perm_filling_surface: i32,
+        // A regular, active service that records surfaces. None if the database has none.
+        surface_service: Option<i32>,
+        high_end: i32,
+        surface: i32,
+    }
+
+    async fn scalar(txn: &DatabaseTransaction, sql: String) -> i32 {
+        txn.query_one_raw(Statement::from_string(txn.get_database_backend(), sql))
+            .await
+            .unwrap()
+            .expect("row not found")
+            .try_get("", "id")
+            .unwrap()
+    }
+
+    async fn begin() -> (DatabaseTransaction, Ctx) {
+        dotenvy::dotenv().ok();
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+        let txn = Database::connect(url)
+            .await
+            .expect("connect")
+            .begin()
+            .await
+            .unwrap();
+        let by_name = |t: &str, n: &str| format!("SELECT id FROM {t} WHERE name = '{n}'");
+        let ctx = Ctx {
+            member: scalar(
+                &txn,
+                "SELECT id FROM master_list_member m WHERE NOT EXISTS \
+                (SELECT 1 FROM verification v WHERE v.member_id = m.id) ORDER BY id LIMIT 1"
+                    .into(),
+            )
+            .await,
+            dentist_a: scalar(&txn, "SELECT id FROM dentist ORDER BY id LIMIT 1".into()).await,
+            dentist_b: scalar(
+                &txn,
+                "SELECT id FROM dentist ORDER BY id OFFSET 1 LIMIT 1".into(),
+            )
+            .await,
+            clinic: scalar(
+                &txn,
+                "SELECT id FROM dental_clinic ORDER BY id LIMIT 1".into(),
+            )
+            .await,
+            extraction: scalar(&txn, by_name("dental_service", "Simple Tooth Extraction")).await,
+            checkup: scalar(&txn, by_name("dental_service", "Checkup/ Consultation")).await,
+            perm_filling_tooth: scalar(
+                &txn,
+                by_name("dental_service", "Permanent Fillings (per Tooth)"),
+            )
+            .await,
+            perm_filling_surface: scalar(
+                &txn,
+                by_name("dental_service", "Permanent Fillings (per Surface)"),
+            )
+            .await,
+            surface_service: txn
+                .query_one_raw(Statement::from_string(
+                    txn.get_database_backend(),
+                    format!(
+                        "SELECT id FROM dental_service WHERE record_surface AND active \
+                         AND type_id <> {HIGH_END_SERVICE_TYPE_ID} ORDER BY id LIMIT 1"
+                    ),
+                ))
+                .await
+                .unwrap()
+                .map(|row| row.try_get("", "id").unwrap()),
+            high_end: scalar(
+                &txn,
+                format!(
+                    "SELECT id FROM dental_service WHERE type_id = {HIGH_END_SERVICE_TYPE_ID} \
+                     AND active ORDER BY id LIMIT 1"
+                ),
+            )
+            .await,
+            surface: scalar(
+                &txn,
+                "SELECT id FROM tooth_surface ORDER BY id LIMIT 1".into(),
+            )
+            .await,
+        };
+        // Neutralise R2 (endorsement limit) so these tests only exercise the edit logic.
+        txn.execute_unprepared("UPDATE dental_service SET is_unlimited = TRUE")
+            .await
+            .unwrap();
+        (txn, ctx)
+    }
+
+    // Inserts a verification with the given status. status 99 gets an approval code.
+    async fn insert(
+        txn: &DatabaseTransaction,
+        c: &Ctx,
+        dentist: i32,
+        service: i32,
+        date: &str,
+        tooth: Option<&str>,
+        status: i32,
+    ) -> i32 {
+        let code = if status == STATUS_DONE {
+            "'TESTCODE'"
+        } else {
+            "NULL"
+        };
+        let tooth = tooth.map_or("NULL".to_string(), |t| format!("'{t}'"));
+        scalar(
+            txn,
+            format!(
+                "INSERT INTO verification (created_by, dentist_id, member_id, dental_service_id, \
+                 date_service_performed, status_id, approval_code, tooth_id, dental_clinic_id) \
+                 VALUES ('test', {dentist}, {}, {service}, '{date}', {status}, {code}, {tooth}, {}) \
+                 RETURNING id",
+                c.member, c.clinic
+            ),
+        )
+        .await
+    }
+
+    async fn add_surface(txn: &DatabaseTransaction, verification_id: i32, surface_id: i32) {
+        txn.execute_unprepared(&format!(
+            "INSERT INTO verification_tooth_surfaces (verification_id, tooth_surface_id) \
+             VALUES ({verification_id}, {surface_id})"
+        ))
+        .await
+        .unwrap();
+    }
+
+    async fn edit(
+        txn: &DatabaseTransaction,
+        id: i32,
+        service: i32,
+        tooth: Option<&str>,
+    ) -> EditVerificationResponse {
+        apply_verification_edit(
+            txn,
+            id,
+            EditVerificationRequest {
+                dental_service_id: service,
+                tooth_id: tooth.map(String::from),
+            },
+            "editor@test",
+        )
+        .await
+        .expect("edit should not produce an http error")
+    }
+
+    async fn stored(txn: &DatabaseTransaction, id: i32) -> verification::Model {
+        verification::Entity::find_by_id(id)
+            .one(txn)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn log_count(txn: &DatabaseTransaction, id: i32) -> u64 {
+        verification_edit_log::Entity::find()
+            .filter(verification_edit_log::Column::VerificationId.eq(id))
+            .count(txn)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn edits_tooth_and_writes_audit_row() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let res = edit(&txn, v, c.extraction, Some("12")).await;
+        assert_eq!(res.reject_code, 0);
+
+        let row = stored(&txn, v).await;
+        assert_eq!(row.tooth_id.as_deref(), Some("12"));
+        // The approval code and status are untouched.
+        assert_eq!(row.approval_code.as_deref(), Some("TESTCODE"));
+        assert_eq!(row.status_id, STATUS_DONE);
+
+        let log = verification_edit_log::Entity::find()
+            .filter(verification_edit_log::Column::VerificationId.eq(v))
+            .one(&txn)
+            .await
+            .unwrap()
+            .expect("audit row");
+        assert_eq!(log.edited_by, "editor@test");
+        assert_eq!(log.old_tooth_id.as_deref(), Some("11"));
+        assert_eq!(log.new_tooth_id.as_deref(), Some("12"));
+        assert_eq!(log.old_dental_service_id, c.extraction);
+        assert_eq!(log.new_dental_service_id, c.extraction);
+    }
+
+    #[tokio::test]
+    async fn unchanged_edit_writes_nothing() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let res = edit(&txn, v, c.extraction, Some("11")).await;
+        assert_eq!(res.reject_code, 0);
+        assert_eq!(log_count(&txn, v).await, 0);
+    }
+
+    #[tokio::test]
+    async fn rejects_verification_that_is_not_done() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            1,
+        )
+        .await;
+
+        let res = edit(&txn, v, c.extraction, Some("12")).await;
+        assert_eq!(res.reject_code, -1);
+        assert_eq!(stored(&txn, v).await.tooth_id.as_deref(), Some("11"));
+        assert_eq!(log_count(&txn, v).await, 0);
+    }
+
+    #[tokio::test]
+    async fn blocks_regular_to_high_end_and_back() {
+        let (txn, c) = begin().await;
+        let regular = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.checkup,
+            "2026-02-01",
+            None,
+            STATUS_DONE,
+        )
+        .await;
+        let res = edit(&txn, regular, c.high_end, None).await;
+        assert_eq!(res.reject_code, -1);
+
+        let high_end = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.high_end,
+            "2026-02-02",
+            None,
+            STATUS_DONE,
+        )
+        .await;
+        let res = edit(&txn, high_end, c.checkup, None).await;
+        assert_eq!(res.reject_code, -1);
+
+        assert_eq!(stored(&txn, regular).await.dental_service_id, c.checkup);
+        assert_eq!(stored(&txn, high_end).await.dental_service_id, c.high_end);
+    }
+
+    #[tokio::test]
+    async fn missing_tooth_is_a_bad_request_when_service_records_tooth() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let err = apply_verification_edit(
+            &txn,
+            v,
+            EditVerificationRequest {
+                dental_service_id: c.extraction,
+                tooth_id: Some("  ".into()),
+            },
+            "editor@test",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn unknown_service_is_a_bad_request() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let err = apply_verification_edit(
+            &txn,
+            v,
+            EditVerificationRequest {
+                dental_service_id: -1,
+                tooth_id: Some("11".into()),
+            },
+            "editor@test",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn unknown_verification_is_not_found() {
+        let (txn, c) = begin().await;
+        let err = apply_verification_edit(
+            &txn,
+            -1,
+            EditVerificationRequest {
+                dental_service_id: c.extraction,
+                tooth_id: Some("11".into()),
+            },
+            "editor@test",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::NOT_FOUND);
+    }
+
+    // R4: another dentist already has the same service on the target tooth that day.
+    #[tokio::test]
+    async fn r4_blocks_moving_onto_a_tooth_another_dentist_already_has() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.extraction,
+            "2026-02-01",
+            Some("12"),
+            STATUS_DONE,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let res = edit(&txn, v, c.extraction, Some("12")).await;
+        assert_eq!(res.reject_code, 4);
+        assert_eq!(stored(&txn, v).await.tooth_id.as_deref(), Some("11"));
+        assert_eq!(log_count(&txn, v).await, 0);
+    }
+
+    // R6: the target tooth was extracted earlier, so a later service on it is blocked.
+    #[tokio::test]
+    async fn r6_blocks_moving_onto_an_already_extracted_tooth() {
+        let (txn, c) = begin().await;
+        insert(
+            &txn,
+            &c,
+            c.dentist_b,
+            c.extraction,
+            "2026-01-10",
+            Some("12"),
+            STATUS_DONE,
+        )
+        .await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.perm_filling_tooth,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let res = edit(&txn, v, c.perm_filling_tooth, Some("12")).await;
+        assert_eq!(res.reject_code, 8);
+    }
+
+    // The verification is excluded from its own comparisons, so re-saving the same tooth with a
+    // different procedure doesn't conflict with its own current values.
+    #[tokio::test]
+    async fn a_verification_does_not_conflict_with_itself() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let res = edit(&txn, v, c.perm_filling_tooth, Some("11")).await;
+        assert_eq!(res.reject_code, 0);
+        assert_eq!(
+            stored(&txn, v).await.dental_service_id,
+            c.perm_filling_tooth
+        );
+    }
+
+    // Changing to a procedure that doesn't record a tooth clears the tooth and the surfaces.
+    #[tokio::test]
+    async fn changing_to_a_service_without_tooth_clears_tooth_and_surfaces() {
+        let (txn, c) = begin().await;
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.perm_filling_surface,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+        add_surface(&txn, v, c.surface).await;
+
+        // The checkup doesn't record a tooth or surfaces, and is regular like the filling,
+        // so this isn't a high-end change.
+        let res = edit(&txn, v, c.checkup, None).await;
+        assert_eq!(res.reject_code, 0);
+
+        let row = stored(&txn, v).await;
+        assert_eq!(row.dental_service_id, c.checkup);
+        assert_eq!(row.tooth_id, None);
+        let surfaces = verification_tooth_surfaces::Entity::find()
+            .filter(verification_tooth_surfaces::Column::VerificationId.eq(v))
+            .count(&txn)
+            .await
+            .unwrap();
+        assert_eq!(surfaces, 0);
+    }
+
+    // A procedure that needs surfaces can't be chosen if the verification has none stored,
+    // because the dialog can't supply them.
+    #[tokio::test]
+    async fn blocks_service_that_needs_surfaces_when_none_are_stored() {
+        let (txn, c) = begin().await;
+        let Some(surface_service) = c.surface_service else {
+            eprintln!("skipped: no active regular service records surfaces in this database");
+            return;
+        };
+        let v = insert(
+            &txn,
+            &c,
+            c.dentist_a,
+            c.extraction,
+            "2026-02-01",
+            Some("11"),
+            STATUS_DONE,
+        )
+        .await;
+
+        let res = edit(&txn, v, surface_service, Some("11")).await;
+        assert_eq!(res.reject_code, -1);
+        assert_eq!(stored(&txn, v).await.dental_service_id, c.extraction);
+    }
+}
+// endregion: Edit Verification Tests
