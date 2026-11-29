@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tracing::instrument;
 
+// Get All Verifications Region
 // region: get all verifications
 #[derive(Debug, Serialize)]
 pub struct VerificationLookupResponse {
@@ -333,6 +334,7 @@ pub async fn get_all_verifications(
 =====================================================================================
 */
 
+// Create Verification region
 // region: Create Verification
 // The body a CSR sends to open a new verification. The dentist, member, service and clinic
 // must already exist. No approval code or service details are given at this stage.
@@ -444,6 +446,7 @@ fn internal_error(err: DbErr) -> (StatusCode, String) {
 }
 // endregion: Create Verification
 
+// Cancel Verification region
 // region:Cancel Verification
 // cancel_verification() marks a verification as Cancelled (status_id = 0).
 // It keeps the row, so a cancelled verification is never counted as a released approval
@@ -484,6 +487,7 @@ pub async fn cancel_verification(
 }
 // endregion: Cancel Verification
 
+// Get Approval Code region
 // region: Get Approval Code
 
 // What the Approval Code Request dialog sends. These are the details of the service as it
@@ -522,7 +526,9 @@ pub struct GetApprovalCodeResponse {
     pub reject_message: String,
     pub approval_code: Option<String>,
 }
+// endregion: Get Approval Code
 
+// Approval Code Release Check region
 // region: Approval Code Release Check
 /*
 Rules for releasing an approval code. R1 is checked by the handler itself before these run.
@@ -1353,6 +1359,7 @@ pub async fn check_approval_code(
 
 // endregion HTTP Check Approval Code
 
+// Check Approval Code region
 // region: Check Approval Code
 // decode_approval_code() is the reverse of generate_approval_code(): it takes a code like
 // "ABC-DEF-GHJ" and returns the verification id inside it, or None if the code is not valid
@@ -1455,6 +1462,7 @@ fn approval_code_char_index(ch: char) -> Option<u8> {
 
 // endregion: Check Approval Code
 
+// Approval Code Release Rule Tests region
 // region: Approval Code Release Rule Tests
 // These tests need the database in DATABASE_URL, with migrations applied. Each test works
 // inside a transaction that is never committed, so nothing is left behind.
