@@ -79,23 +79,24 @@ export class ServicesComponent {
     // An exhausted service stays disabled even if it is somehow checked, except that a checked
     // box is left enabled so the user can still uncheck it.
     isDisabled(service: MemberServicesCountsSummary): boolean {
-        if (service.has_pending) {
-            return true;
-        }
         return this.isExhausted(service) && !this.isChecked(service.dental_service_id);
     }
 
+    // A pending verification is shown as a hint after the (used/allowed) count. It does not by
+    // itself prevent selection; only an exhausted service is locked (see isDisabled()).
     labelFor(service: MemberServicesCountsSummary): string {
+        const allowed = service.is_unlimited ? '∞' : service.counts_allowed;
+        const base = `${service.dental_service_name} (${service.counts_used}/${allowed})`;
+
         if (service.has_pending) {
-            return `${service.dental_service_name} - pending verification last ${this.formatConflictDate(service.conflict_date)}`;
+            return `${base} - pending verification last ${this.formatConflictDate(service.conflict_date)}`;
         }
 
-        const allowed = service.is_unlimited ? '∞' : service.counts_allowed;
-        return `${service.dental_service_name} (${service.counts_used}/${allowed})`;
+        return base;
     }
 
     onToggle(service: MemberServicesCountsSummary, checked: boolean): void {
-        if (service.has_pending || (checked && this.isExhausted(service))) {
+        if (checked && this.isExhausted(service)) {
             return;
         }
 
@@ -117,7 +118,6 @@ export class ServicesComponent {
         this.services()
             .filter(service =>
                 service.dental_service_type_id === 1 &&
-                !service.has_pending &&
                 !this.isExhausted(service)
             )
             .forEach(service => {
@@ -181,20 +181,13 @@ export class ServicesComponent {
     }
 
     canIncrement(service: MemberServicesCountsSummary): boolean {
-        return (
-            !service.has_pending &&
-            this.getQuantity(service.dental_service_id) < this.maxSelectable(service)
-        );
+        return this.getQuantity(service.dental_service_id) < this.maxSelectable(service);
     }
     canDecrement(service: MemberServicesCountsSummary): boolean {
-        return !service.has_pending && this.getQuantity(service.dental_service_id) > 0;
+        return this.getQuantity(service.dental_service_id) > 0;
     }
 
     incrementQuantity(service: MemberServicesCountsSummary): void {
-        if (service.has_pending) {
-            return;
-        }
-
         const serviceId = service.dental_service_id;
         const current = { ...this.selectedQuantities() };
         const currentQty = current[serviceId] ?? 0;
@@ -210,10 +203,6 @@ export class ServicesComponent {
     }
 
     decrementQuantity(service: MemberServicesCountsSummary): void {
-        if (service.has_pending) {
-            return;
-        }
-
         const serviceId = service.dental_service_id;
         const current = { ...this.selectedQuantities() };
         const currentQty = current[serviceId] ?? 0;
