@@ -63,6 +63,7 @@ mod m20260624_064339_create_dentist_applications_table;
 mod m20260624_125338_create_contact_us_messages_table;
 mod m20260701_035605_alter_table_dentist_applications_table;
 mod m20260713_161522_alter_contact_us_messages;
+mod m20261129_054054_create_treatment_code_release_rules_exceptions;
 
 pub struct Migrator;
 
@@ -133,6 +134,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260624_125338_create_contact_us_messages_table::Migration),
             Box::new(m20260701_035605_alter_table_dentist_applications_table::Migration),
             Box::new(m20260713_161522_alter_contact_us_messages::Migration),
+            Box::new(m20261129_054054_create_treatment_code_release_rules_exceptions::Migration),
         ]
     }
 }
