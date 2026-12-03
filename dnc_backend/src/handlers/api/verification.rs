@@ -588,7 +588,7 @@ const RULE_R6: &str = "R6";
 // Names of the dental services that count as a tooth extraction for R6.
 // Odontectomy (surgical extraction) is deliberately not listed. Add it here if the client
 // wants it to count.
-const EXTRACTION_SERVICE_NAMES: [&str; 1] = ["Simple Tooth Extraction"];
+const EXTRACTION_SERVICE_NAMES: [&str; 1] = ["Tooth Extraction"];
 
 // is_rule_exempt() returns true if treatment_code_release_rules_exceptions waives rule_code for
 // this dental service and tooth service type. An exception row with a NULL tooth_service_type_id
