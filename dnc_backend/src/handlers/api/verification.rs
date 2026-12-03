@@ -548,7 +548,7 @@ A NULL tooth_service_type_id there means the exception applies for any service t
 R1, R2 and R3 cannot be waived.
 
 Example exceptions currently in that table:
-  - Simple Tooth Extraction + "Root Fragment"  -> skips R4, R5, R6
+  - Tooth Extraction + "Root Fragment"         -> skips R4, R5, R6
   - Permanent Fillings + "Backjob"              -> skips R4, R5
   - Temporary Fillings (any comment)            -> skips R4, R5
   - Recementation of Jacket Crown (any comment) -> skips R4, R5
@@ -1819,7 +1819,7 @@ mod release_rule_tests {
                 "SELECT id FROM dental_clinic ORDER BY id LIMIT 1".into(),
             )
             .await,
-            extraction: scalar(&txn, by_name("dental_service", "Simple Tooth Extraction")).await,
+            extraction: scalar(&txn, by_name("dental_service", "Tooth Extraction")).await,
             temp_filling: scalar(&txn, by_name("dental_service", "Temporary Fillings")).await,
             perm_filling_tooth: scalar(
                 &txn,
@@ -2418,7 +2418,7 @@ mod edit_verification_tests {
                 "SELECT id FROM dental_clinic ORDER BY id LIMIT 1".into(),
             )
             .await,
-            extraction: scalar(&txn, by_name("dental_service", "Simple Tooth Extraction")).await,
+            extraction: scalar(&txn, by_name("dental_service", "Tooth Extraction")).await,
             checkup: scalar(&txn, by_name("dental_service", "Checkup/ Consultation")).await,
             perm_filling_tooth: scalar(
                 &txn,
